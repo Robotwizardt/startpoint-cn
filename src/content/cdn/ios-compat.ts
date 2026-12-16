@@ -10,11 +10,11 @@ import path from "node:path"
 
 import type { ContentSnapshot } from "../runtime/content-snapshot"
 import type { CatalogArchive, CatalogEdge, CdnCatalog } from "./types"
+import { parseEntityListInstalledBytes } from "./catalog-builder"
 
 const IOS_FULL_DIRECTORY = "archive-ios-full"
 const IOS_DIFF_DIRECTORY = "archive-ios-diff"
 const ARCHIVE_VERSION_PATTERN = /(?:pinball|asset)-(\d+\.\d+\.\d+)-(\d+\.\d+\.\d+)-\d+-/
-const ENTITY_LIST_HEADER = "path,version,size,hash,layer"
 const EMPTY_ALLOWLIST: ReadonlyMap<string, number> = Object.freeze(new Map<string, number>())
 
 export type IosCompatState =
@@ -78,7 +78,7 @@ function replacePlatformArchives(
             edge.fromVersion as string,
             edge.toVersion,
         ))
-    if (platform.length === 0) {
+    if (edge.fromVersion === null && platform.length === 0) {
         // 缺失 iOS edge：不回退 Android platform 归档（维护侧最小边界：不能回传 Android platform archive），
         // 由 prepareIosCompat 将整个 iOS 视图标记为"不可用"。
         return null
@@ -187,20 +187,8 @@ function readEntityListInstalledBytes(cdnRoot: string, entityList: string): numb
     // 与 Android installedBytes 语义一致：实体表 size 列之和（未压缩字节），
     // 不使用 ZIP 压缩下载量。
     const absolutePath = path.join(cdnRoot, ...entityList.split("/"))
-    let total = 0
     try {
-        const lines = fs.readFileSync(absolutePath, "utf8").split(/\r?\n/)
-        if (lines.shift() !== ENTITY_LIST_HEADER) return null
-        for (const line of lines) {
-            const trimmed = line.trim()
-            if (trimmed.length === 0 || trimmed.startsWith("#")) continue
-            const columns = trimmed.split(",")
-            if (columns.length < 3) return null
-            const size = Number(columns[2])
-            if (!Number.isSafeInteger(size) || size < 0) return null
-            total += size
-        }
-        return total
+        return parseEntityListInstalledBytes(fs.readFileSync(absolutePath))
     } catch {
         return null
     }
