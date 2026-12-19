@@ -6,6 +6,7 @@ import lookupApiPlugin from "./lookup"
 import settingsApiPlugin from "./settings"
 import multiManagementApiPlugin from "./multi-management"
 import scheduledResourceApiPlugin from "./scheduled-resource"
+import scheduledMailApiPlugin from "./scheduled-mail"
 import newsApiPlugin from "./news"
 import giftApiPlugin from "./gift"
 import contentApiPlugin from "./content"
@@ -54,6 +55,7 @@ const routes = async (fastify: FastifyInstance, options: WebApiRoutesOptions) =>
     fastify.register(newsApiPlugin, { prefix: "/news" })
     fastify.register(giftApiPlugin, { prefix: "/gifts" })
     fastify.register(scheduledResourceApiPlugin, { prefix: "/scheduled-resource" })
+    fastify.register(scheduledMailApiPlugin, { prefix: "/mail/schedules" })
     fastify.register(lookupApiPlugin, { prefix: "/lookup" })
     fastify.register(contentApiPlugin, {
         prefix: "/content",

@@ -250,6 +250,8 @@ test("player save registry covers every current player-owned table", () => {
         "players_follows",
         "players_scheduled_resource_state",
         "scheduled_resource_rules",
+        "scheduled_mail_deliveries",
+        "scheduled_mail_rules",
     ])
     assert.deepEqual(
         PLAYER_SAVE_TABLES.find(table => table.name === "players_login_bonus_progress"),

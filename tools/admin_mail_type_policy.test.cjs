@@ -114,7 +114,7 @@ test("admin creation exposes only the supported attachment matrix", async () => 
         6: EQUIPMENT_ID,
     }
 
-    for (const type of [1, 4, 5, 6, 7, 8, 9, 10]) {
+    for (const type of [1, 3, 4, 5, 6, 7, 8, 9, 10]) {
         const response = await sendAdminMail(type, {
             playerId: String(playerId),
             ...(idByType[type] === undefined ? {} : { type_id: String(idByType[type]) }),
@@ -122,7 +122,7 @@ test("admin creation exposes only the supported attachment matrix", async () => 
         assert.equal(response.statusCode, 200, `type ${type}: ${response.body}`)
     }
 
-    for (const type of [3, 11, 12, 15]) {
+    for (const type of [11, 12, 15]) {
         const response = await sendAdminMail(type, { playerId: String(playerId) })
         assert.equal(response.statusCode, 400, `type ${type}: ${response.body}`)
     }

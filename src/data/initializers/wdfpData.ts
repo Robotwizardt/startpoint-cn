@@ -257,6 +257,44 @@ export default function init(
         FOREIGN KEY (player_id) REFERENCES players (id) ON DELETE CASCADE,
         FOREIGN KEY (rule_id) REFERENCES scheduled_resource_rules (id) ON DELETE CASCADE
     )`).run()
+
+    database.prepare(`CREATE TABLE IF NOT EXISTS scheduled_mail_rules (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+        target_type TEXT NOT NULL CHECK (target_type IN ('all', 'account', 'player')),
+        account_id INTEGER,
+        player_id INTEGER,
+        mail_type INTEGER NOT NULL,
+        type_id INTEGER,
+        number INTEGER NOT NULL,
+        subject TEXT,
+        description TEXT,
+        expiration_days INTEGER NOT NULL DEFAULT 31,
+        send_hour INTEGER NOT NULL CHECK (send_hour >= 0 AND send_hour <= 23),
+        send_minute INTEGER NOT NULL CHECK (send_minute >= 0 AND send_minute <= 59),
+        created_at_real TEXT NOT NULL,
+        updated_at_real TEXT NOT NULL,
+        CHECK (
+            (target_type = 'all' AND account_id IS NULL AND player_id IS NULL)
+            OR (target_type = 'account' AND account_id IS NOT NULL AND player_id IS NULL)
+            OR (target_type = 'player' AND player_id IS NOT NULL AND account_id IS NULL)
+        )
+    )`).run()
+    database.prepare(`CREATE INDEX IF NOT EXISTS idx_scheduled_mail_rules_enabled
+        ON scheduled_mail_rules (enabled, send_hour, send_minute, id)
+    `).run()
+
+    database.prepare(`CREATE TABLE IF NOT EXISTS scheduled_mail_deliveries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        rule_id INTEGER NOT NULL,
+        send_date TEXT NOT NULL,
+        player_id INTEGER NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('sent', 'failed')),
+        error TEXT,
+        sent_at_real TEXT NOT NULL,
+        UNIQUE (rule_id, send_date, player_id),
+        FOREIGN KEY (rule_id) REFERENCES scheduled_mail_rules (id) ON DELETE CASCADE
+    )`).run()
     ensureSchemaColumn(database, "players_login_bonus_progress.last_granted_real_business_day")
 
     // Historical saves may contain a negative experience pool from an invalid
