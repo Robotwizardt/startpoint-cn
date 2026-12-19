@@ -90,6 +90,20 @@ bash scripts/start-cn.sh
 
 默认多人模式就是 `embedded`，普通用户不需要配置 Hub、令牌或额外端口。只有明确要让多台各自持有存档的服务端联机时，才配置 `host`/`client`。
 
+## 接入远程 CDN / DLC 节点
+
+默认 `ASSET_MODE=local` 使用本地内容。若使用独立部署的 [`startpoint-cn-cdn`](https://github.com/Robotwizardt/startpoint-cn-cdn) 节点，只需在 `.env` 填入 CDN 边缘地址与共享密钥即可，不需要 SSH 或隧道：
+
+```dotenv
+ASSET_MODE=remote
+CDN_BASE_URL=https://<cdn-domain>/patch/cn
+DLC_NODE_URL=https://<cdn-domain>/dlc-node
+DLC_NODE_TOKEN=<与 CDN 节点相同的密钥>
+DLC_NODE_CLIENT_PROFILE=official
+```
+
+`/api/dlc/status` 会与节点握手校验契约版本、基线版本与客户端档案；`/admin/` 的「DLC 中心」可查看状态并执行校验/发布。未配置 `DLC_NODE_URL` 时保持原有行为不变。
+
 ## 安装 CDN 增量补丁
 
 CDN 补丁不随仓库分发。安装单独取得的补丁 ZIP 时，保持现有 `CDN_DIR/cn` 不变，手动创建与补丁目标版本一致的目录，例如 `CDN_DIR/patches/1.4.55/`，再用图形界面把 ZIP 内容解压到该目录。解压后，`patch-manifest.json` 和 `archive-*-diff/` 应直接位于版本目录内。
