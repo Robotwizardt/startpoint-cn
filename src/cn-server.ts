@@ -326,6 +326,7 @@ fastify.register(async function adminApiScope(scope) {
     scope.register(indexWebApiPlugin, {
         prefix: "/api",
         getMultiStatus: () => multiRuntimeService.getAdminStatus(),
+        getActiveRoomCount: async () => (await multiRuntimeService.getAdminStatus()).activeRooms,
         getMultiManagementService: () => multiManagementService,
         getRuntimeConfig: () => startupRuntimeConfig,
         serverTimeService,

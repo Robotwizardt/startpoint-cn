@@ -9,6 +9,7 @@ import scheduledResourceApiPlugin from "./scheduled-resource"
 import newsApiPlugin from "./news"
 import giftApiPlugin from "./gift"
 import contentApiPlugin from "./content"
+import { registerDlcRoutes, type DlcRoutesOptions } from "./dlc"
 import { ADMIN_UPLOAD_FILE_SIZE_LIMIT } from "./upload-limits"
 import type { ServerRoutesOptions } from "./server"
 import type { MultiManagementRoutesOptions } from "./multi-management"
@@ -24,6 +25,8 @@ export interface WebApiRoutesOptions extends ServerRoutesOptions {
     readonly getGameCalendarUtcOffsetMinutes?: () => number
     /** apply 成功且资产版本推进后的回调（cn-server 接线 TCP AssetUpdate 广播）。 */
     readonly onContentApplied?: import("./content-management").ContentManagementRoutesOptions["onContentApplied"]
+    /** 活跃共斗房间数读取（/api/dlc 热更护栏）。 */
+    readonly getActiveRoomCount?: DlcRoutesOptions["getActiveRoomCount"]
 }
 
 const routes = async (fastify: FastifyInstance, options: WebApiRoutesOptions) => {
@@ -71,6 +74,13 @@ const routes = async (fastify: FastifyInstance, options: WebApiRoutesOptions) =>
                 onContentApplied: options.onContentApplied,
             })
         }, { prefix: "/content-management" })
+        fastify.register(async instance => {
+            registerDlcRoutes(instance, {
+                getGameCalendarUtcOffsetMinutes,
+                getActiveRoomCount: options.getActiveRoomCount,
+                onContentApplied: options.onContentApplied,
+            })
+        }, { prefix: "/dlc" })
     }
 }
 

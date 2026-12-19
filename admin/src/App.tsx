@@ -8,6 +8,7 @@ import {
     Menu as MenuIcon,
     Megaphone,
     Gift,
+    Package,
     RefreshCw,
     Settings2,
     Sparkles,
@@ -24,6 +25,7 @@ import Seeds from "./pages/Seeds"
 import TimeControl from "./pages/TimeControl"
 import GameplaySettings from "./pages/GameplaySettings"
 import ContentManagement from "./pages/ContentManagement"
+import DlcCenter from "./pages/DlcCenter"
 import logoUrl from "./assets/logo.png"
 import { ThemeToggle } from "./theme"
 import { AdminTokenGate } from "./components/AdminTokenGate"
@@ -41,6 +43,7 @@ const menuItems = [
     { key: "/seeds", icon: <Database size={18} />, label: "动画种子" },
     { key: "/settings", icon: <Settings2 size={18} />, label: "游戏设置" },
     { key: "/content", icon: <RefreshCw size={18} />, label: "内容更新" },
+    { key: "/dlc", icon: <Package size={18} />, label: "DLC 中心" },
 ]
 
 const pageTitles: Record<string, string> = {
@@ -53,6 +56,7 @@ const pageTitles: Record<string, string> = {
     "/seeds": "动画种子",
     "/settings": "游戏设置",
     "/content": "内容更新",
+    "/dlc": "DLC 中心",
 }
 
 export default function App() {
@@ -125,6 +129,7 @@ export default function App() {
                         <Route path="/seeds" element={<Seeds />} />
                         <Route path="/settings" element={<GameplaySettings />} />
                         <Route path="/content" element={<ContentManagement />} />
+                        <Route path="/dlc" element={<DlcCenter />} />
                         <Route path="*" element={<Navigate to="/" replace />} />
                     </Routes>
                 </Content>
