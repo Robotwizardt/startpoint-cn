@@ -66,6 +66,12 @@ test("parseDlcNodeConfig handles optional, valid, and locked states", () => {
     assert.equal(cfg.clientProfile, "official")
     assert.equal(cfg.timeoutMs, 8000)
 
+    const prefixed = parseDlcNodeConfig({
+        DLC_NODE_URL: "https://cdn.example.invalid/dlc-node/",
+        DLC_NODE_TOKEN: "secret-token-value-123456",
+    })
+    assert.equal(prefixed.baseUrl, "https://cdn.example.invalid/dlc-node")
+
     assert.throws(
         () => parseDlcNodeConfig({ DLC_NODE_URL: "https://dlc.example.invalid" }),
         err => err instanceof DlcNodeConfigError && err.code === "MISSING_DLC_NODE_TOKEN",
