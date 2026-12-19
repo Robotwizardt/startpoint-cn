@@ -380,6 +380,27 @@ async function main() {
         })
         assert.equal(repeatedDuplicateDraw.statusCode, 200, repeatedDuplicateDraw.body)
         assert.deepEqual(decodeResponse(repeatedDuplicateDraw).data, duplicateDrawData)
+
+        const lowBalanceViewerId = 800000210
+        const lowBalancePlayerId = createPlayer(lowBalanceViewerId)
+        updatePlayerSync({
+            id: lowBalancePlayerId,
+            tutorialStep: 14,
+            tutorialSkipFlag: false,
+            freeVmoney: 100,
+        })
+        const lowBalanceDraw = await updateStep(fastify, lowBalanceViewerId, {
+            step: 14,
+            gacha_id: 1,
+        })
+        assert.equal(lowBalanceDraw.statusCode, 200, lowBalanceDraw.body)
+        const lowBalancePlayer = getPlayerSync(lowBalancePlayerId)
+        assert.equal(lowBalancePlayer.tutorialStep, 15)
+        assert.equal(lowBalancePlayer.freeVmoney, 0)
+        const lowBalanceLoad = getClientSerializedData(lowBalancePlayerId, {
+            viewerId: lowBalanceViewerId,
+        })
+        assert.equal(lowBalanceLoad.user_info.free_vmoney, 0)
     } finally {
         await fastify.close()
         console.log = originalLog
