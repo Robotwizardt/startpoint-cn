@@ -380,7 +380,7 @@ const routes = async (fastify: FastifyInstance) => {
                     number: 1,
                 })
 
-                const newFreeVmoney = currentPlayer.freeVmoney - tutorialGachaCost!
+                const newFreeVmoney = Math.max(0, currentPlayer.freeVmoney - tutorialGachaCost!)
                 updatePlayerSync({
                     id: playerId,
                     tutorialStep: storedNextStep,
