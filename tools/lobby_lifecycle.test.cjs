@@ -312,6 +312,64 @@ test("change-party rebuilds a deeply frozen snapshot isolated from client input"
     assert.equal(snapshot.party.equipments[0][1].level, 4)
 })
 
+test("a guest change-party does not overwrite the room host party id", t => {
+    const { room, host, guests } = createLobbyRoom(t, 501, [601])
+    const guest = guests[0]
+    handleMessage(host.socket, [0, [0, { party: { source: "host" } }]])
+    handleMessage(guest.socket, [0, [0, { party: { source: "guest" } }]])
+    handleMessage(host.socket, [0, [2, { party: { source: "host-updated" }, currentPartyId: 4 }]])
+    assert.equal(room.host_party_id, 4)
+
+    handleMessage(guest.socket, [0, [2, { party: { source: "guest-updated" }, currentPartyId: 9 }]])
+
+    assert.equal(room.host_party_id, 4)
+    assert.equal(guest.client.yourself.currentPartyId, 9)
+})
+
+test("malformed change-party payloads are ignored without corrupting the room", t => {
+    const { room, host, guests } = createLobbyRoom(t, 502, [602])
+    const guest = guests[0]
+    handleMessage(host.socket, [0, [0, { party: { source: "host" } }]])
+    handleMessage(guest.socket, [0, [0, { party: { source: "guest" } }]])
+    handleMessage(host.socket, [0, [2, { party: { source: "host-updated" }, currentPartyId: 4 }]])
+    const hostPartyIdBefore = room.host_party_id
+    const guestWritesBefore = guest.socket.writes.length
+
+    handleMessage(guest.socket, [0, [2, undefined]])
+    handleMessage(guest.socket, [0, [2, { currentPartyId: 5 }]])
+    handleMessage(guest.socket, [0, [2]])
+
+    assert.equal(room.host_party_id, hostPartyIdBefore)
+    assert.equal(guest.socket.writes.length, guestWritesBefore)
+
+    handleMessage(guest.socket, [0, [2, { party: { source: "guest-no-slot" } }]])
+
+    const authoritativeGuest = host.client.mates.find(mate => mate.viewerId === 602)
+    assert.deepEqual(authoritativeGuest.party, { source: "guest-no-slot" })
+    assert.equal(authoritativeGuest.currentPartyId, undefined)
+    assert.equal(room.host_party_id, hostPartyIdBefore)
+})
+
+test("a guest change-party updates the authoritative mate snapshot and broadcasts", t => {
+    const { host, guests } = createLobbyRoom(t, 503, [603])
+    const guest = guests[0]
+    handleMessage(host.socket, [0, [0, { party: { source: "host" } }]])
+    handleMessage(guest.socket, [0, [0, { party: { source: "guest" } }]])
+    host.socket.writes.length = 0
+    guest.socket.writes.length = 0
+
+    const updatedParty = { source: "guest-updated" }
+    handleMessage(guest.socket, [0, [2, { party: updatedParty, currentPartyId: 3 }]])
+
+    const authoritativeGuest = host.client.mates.find(mate => mate.viewerId === 603)
+    assert.deepEqual(authoritativeGuest.party, updatedParty)
+    assert.equal(authoritativeGuest.currentPartyId, 3)
+    assert.equal(guest.client.yourself.party, updatedParty)
+    assert.equal(guest.client.yourself.currentPartyId, 3)
+    assert.deepEqual(host.socket.writes.at(-1), [1, [1, host.client.mates]])
+    assert.deepEqual(guest.socket.writes.at(-1), [1, [1, host.client.mates]])
+})
+
 test("an explicit guest Bye releases the persistent room membership", t => {
     const { room, guests } = createLobbyRoom(t, 500, [600])
     const guest = guests[0]

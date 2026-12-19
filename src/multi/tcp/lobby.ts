@@ -926,27 +926,56 @@ function handleChangeParty(_socket: net.Socket, client: SessionClient, data: any
         return
     }
     const pd = data[1]
-    if (pd?.party && client.yourself) {
-        if (client.snapshot) {
-            client.snapshot = updatePlayerSnapshotParty(
-                client.snapshot,
-                pd.party,
-                pd.currentPartyId ?? client.snapshot.currentPartyId,
-            )
-            client.yourself.party = client.snapshot.party
-            client.yourself.currentPartyId = client.snapshot.currentPartyId
-        } else {
-            client.yourself.party = pd.party
-            if (pd.currentPartyId !== undefined) {
-                client.yourself.currentPartyId = pd.currentPartyId
-            }
+    if (!pd?.party || !client.yourself) return
+
+    const partyId = pd.currentPartyId
+        ?? client.snapshot?.currentPartyId
+        ?? client.yourself.currentPartyId
+    if (client.snapshot) {
+        client.snapshot = updatePlayerSnapshotParty(
+            client.snapshot,
+            pd.party,
+            partyId ?? client.snapshot.currentPartyId,
+        )
+        client.yourself.party = client.snapshot.party
+        client.yourself.currentPartyId = client.snapshot.currentPartyId
+    } else {
+        client.yourself.party = pd.party
+        if (partyId !== undefined) {
+            client.yourself.currentPartyId = partyId
         }
     }
-    const mate = client.mates.find(m => m.viewerId === client.viewerId)
-    if (mate) {
-        const room = getRoom(client.roomNumber); if (room) { room.host_party_id = pd.currentPartyId; }
-        const hostClient = findHostClient(client.roomNumber)
-        sessionManager.broadcastMateListToRoom(client.roomNumber, hostClient?.mates ?? client.mates)
+
+    const isHost = !!client.participant
+        && sessionManager.isRoomHostParticipant(client.roomNumber, client.participant)
+    const room = getRoom(client.roomNumber)
+    if (isHost && room && partyId !== undefined) {
+        room.host_party_id = partyId
+    }
+
+    const hostClient = findHostClient(client.roomNumber)
+    const authoritativeMates = hostClient?.mates ?? client.mates
+    const updatedMates = authoritativeMates.map(mate => (
+        !mate.comId && mate.viewerId === client.viewerId
+            ? {
+                ...mate,
+                party: client.yourself!.party,
+                ...(client.yourself!.currentPartyId !== undefined
+                    ? { currentPartyId: client.yourself!.currentPartyId }
+                    : {}),
+            }
+            : mate
+    ))
+    const updatedMate = updatedMates.find(mate => (
+        !mate.comId && mate.viewerId === client.viewerId
+    ))
+    if (updatedMate) {
+        for (const roomClient of sessionManager.getClientsInRoom(client.roomNumber)) {
+            roomClient.mates = updatedMates
+            if (roomClient.viewerId === client.viewerId) roomClient.yourself = updatedMate
+        }
+        if (hostClient) hostClient.mates = updatedMates
+        sessionManager.broadcastMateListToRoom(client.roomNumber, updatedMates)
     }
     console.log(`[LOBBY] party changed: room=${client.roomNumber}`)
 }
