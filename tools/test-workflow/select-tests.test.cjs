@@ -2033,6 +2033,7 @@ test("splits isolated integration tests into focused domains", () => {
         "tools/admin_scheduled_resource_routes.test.cjs",
         "tools/admin_player_actions.test.cjs",
         "tools/admin_mail_expiry.test.cjs",
+        "tools/scheduled_mail.test.cjs",
         "tools/gift_redemption_save_lifecycle.test.cjs",
         "tools/history_receive_route.test.cjs",
         "tools/inventory_owner.test.cjs",

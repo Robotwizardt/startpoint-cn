@@ -5,9 +5,10 @@ const fs = require("fs")
 const path = require("path")
 
 const mailSource = fs.readFileSync(path.join(__dirname, "../admin/src/pages/Mail.tsx"), "utf8")
+const contentSource = fs.readFileSync(path.join(__dirname, "../admin/src/components/MailContentFields.tsx"), "utf8")
+const accountsSource = fs.readFileSync(path.join(__dirname, "../admin/src/pages/Accounts.tsx"), "utf8")
 
 const removedTypeLabels = [
-    "付费星导石",
     "Paid Vmoney",
     "Star Crumb",
     "法力",
@@ -20,18 +21,22 @@ const removedTypeLabels = [
 ]
 
 for (const label of removedTypeLabels) {
-    assert(!mailSource.includes(label), `邮件附件类型不应再展示：${label}`)
+    assert(!mailSource.includes(label) && !contentSource.includes(label), `邮件附件类型不应再展示：${label}`)
 }
 
-const starCrumbTypeMatch = mailSource.match(/\{\s*value:\s*7,\s*label:\s*"星之碎片"([^}]*)\}/)
+const starCrumbTypeMatch = contentSource.match(/\{\s*value:\s*7,\s*label:\s*"星之碎片"([^}]*)\}/)
 assert(starCrumbTypeMatch, "邮件附件类型应展示 value 7：星之碎片")
 assert(!starCrumbTypeMatch[1].includes("needsId"), "星之碎片不应要求 type_id")
-const mailTypesBlock = mailSource.match(/const MAIL_TYPES = \[([\s\S]*?)\n\]/)
+const paidVmoneyTypeMatch = contentSource.match(/\{\s*value:\s*3,\s*label:\s*"付费星导石"([^}]*)\}/)
+assert(paidVmoneyTypeMatch, "邮件附件类型应展示 value 3：付费星导石")
+assert(!paidVmoneyTypeMatch[1].includes("needsId"), "付费星导石不应要求 type_id")
+const mailTypesBlock = contentSource.match(/const MAIL_TYPES = \[([\s\S]*?)\n\]/)
 assert(mailTypesBlock, "应存在邮件附件类型矩阵")
 assert.deepEqual(
     mailTypesBlock[1].split("\n").map(line => line.trim()).filter(Boolean),
     [
         `{ value: 1, label: "道具", needsId: true },`,
+        `{ value: 3, label: "付费星导石" },`,
         `{ value: 4, label: "免费星导石" },`,
         `{ value: 5, label: "角色", needsId: true, singleOnly: true },`,
         `{ value: 6, label: "装备", needsId: true, singleOnly: true },`,
@@ -42,26 +47,28 @@ assert.deepEqual(
     ],
     "邮件附件类型矩阵应精确匹配受支持的新建类型",
 )
+for (const source of [mailSource, accountsSource]) {
+    assert.match(
+        source,
+        /type_id:\s*requiresTypeId\(v\.type\)\s*&&\s*v\.type_id\s*!=\s*null\s*\?\s*String\(v\.type_id\)\s*:\s*undefined/,
+        "不需要附件 ID 的邮件类型不应提交 type_id",
+    )
+}
 assert.match(
-    mailSource,
-    /type_id:\s*requiresTypeId\(v\.type\)\s*&&\s*v\.type_id\s*!=\s*null\s*\?\s*String\(v\.type_id\)\s*:\s*undefined/,
-    "不需要附件 ID 的邮件类型不应提交 type_id",
-)
-assert.match(
-    mailSource,
+    contentSource,
     /apiGet<Record<string, number>>\("\/api\/lookup\/item-max-counts"\)/,
     "邮件页应读取 Content Snapshot 的官方道具持有上限",
 )
 assert.match(
-    mailSource,
+    contentSource,
     /getMailAttachmentRule\(type, typeId, itemMaxCounts\?\.\[String\(typeId\)\]\)/,
     "道具数量控件应使用所选道具的官方持有上限",
 )
 
-const attachmentRequiredMessages = mailSource.match(/"请选择附件"/g) ?? []
+const attachmentRequiredMessages = contentSource.match(/"请选择附件"/g) ?? []
 assert.strictEqual(attachmentRequiredMessages.length, 1, "附件字段清空时只能产生一条“请选择附件”校验提示")
 
-const typeItemMatch = mailSource.match(/<Form\.Item name="type"[\s\S]*?<\/Form\.Item>/)
+const typeItemMatch = contentSource.match(/<Form\.Item name="type"[\s\S]*?<\/Form\.Item>/)
 assert(typeItemMatch, "应存在附件类型 Form.Item")
 const typeItemSource = typeItemMatch[0]
 assert(typeItemSource.includes("<Radio.Group"), "附件类型应使用可见快速选择控件")

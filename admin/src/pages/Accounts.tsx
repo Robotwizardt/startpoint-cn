@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react"
-import { Card, Button, Input, Pagination, Space, Dropdown, Modal, message, Grid, Typography } from "antd"
-import { PlusOutlined } from "@ant-design/icons"
+import { Alert, Card, Button, Form, Input, InputNumber, Pagination, Space, Dropdown, Modal, message, Grid, Typography } from "antd"
+import { MailOutlined, PlusOutlined } from "@ant-design/icons"
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "react-router-dom"
 import { apiGet, apiPost, apiDownloadFile } from "../api/client"
@@ -8,6 +8,11 @@ import { AdminPage } from "../components/AdminPage"
 import { AccountsMobileView } from "./accounts/AccountsMobileView"
 import { FavoriteAvatar, defaultPlayerAvatarId } from "./accounts/FavoriteAvatar"
 import type { AccountRow, PlayerBrief } from "./accounts/types"
+import {
+    MailContentFields,
+    requiresTypeId,
+    useMailAttachmentFields,
+} from "../components/MailContentFields"
 
 const { useBreakpoint } = Grid
 
@@ -25,6 +30,9 @@ export default function Accounts() {
     const [accountSearch, setAccountSearch] = useState("")
     const [accountPage, setAccountPage] = useState(1)
     const accountPageSize = 10
+    const [batchForm] = Form.useForm()
+    const [batchOpen, setBatchOpen] = useState(false)
+    const { attachmentSummary } = useMailAttachmentFields(batchForm)
 
     const { data: accounts = [], isLoading, isFetching } = useQuery({
         queryKey: ["accounts"],
@@ -61,6 +69,35 @@ export default function Accounts() {
         setSelectedAccountId(current => (current === accountId ? null : accountId))
     }
     const showMutationError = (error: Error) => message.error(error.message)
+
+    const totalSaves = accounts.reduce((n, account) => n + account.saveCount, 0)
+    const openBatchSend = () => {
+        batchForm.setFieldsValue({
+            type: 1,
+            type_id: undefined,
+            number: 1,
+            subject: "",
+            description: "",
+            expirationDays: 31,
+        })
+        setBatchOpen(true)
+    }
+    const batchSend = useMutation({
+        mutationFn: (v: any) => apiPost<{ ok: boolean; sent: number }>("/api/mail/send", {
+            type: String(v.type),
+            type_id: requiresTypeId(v.type) && v.type_id != null ? String(v.type_id) : undefined,
+            number: String(v.number ?? 1),
+            subject: v.subject ?? "",
+            description: v.description ?? "",
+            expirationDays: String(v.expirationDays ?? 31),
+        }),
+        onSuccess: (result) => {
+            message.success(`已向 ${result.sent} 个角色发送邮件`)
+            setBatchOpen(false)
+            qc.invalidateQueries({ queryKey: ["mailHistory"] })
+        },
+        onError: showMutationError,
+    })
 
     const activateSave = useMutation({
         mutationFn: (playerId: number) => apiPost("/api/server/activateSave?playerId=" + playerId),
@@ -291,6 +328,7 @@ export default function Accounts() {
     }
 
     return (
+        <>
         <AdminPage
             eyebrow="SAVES"
             title="账号 / 存档"
@@ -303,13 +341,16 @@ export default function Accounts() {
                 title="账号管理"
                 className={isMobile ? "admin-mobile-list-card" : "admin-table-card admin-accounts-card"}
                 extra={(
-                    <Input
-                        allowClear
-                        placeholder="搜索账号/存档/备注/设备"
-                        value={accountSearch}
-                        onChange={event => { setAccountSearch(event.target.value); setAccountPage(1) }}
-                        style={{ width: 220 }}
-                    />
+                    <Space wrap>
+                        <Button icon={<MailOutlined />} onClick={openBatchSend}>批量发送邮件</Button>
+                        <Input
+                            allowClear
+                            placeholder="搜索账号/存档/备注/设备"
+                            value={accountSearch}
+                            onChange={event => { setAccountSearch(event.target.value); setAccountPage(1) }}
+                            style={{ width: 220 }}
+                        />
+                    </Space>
                 )}
             >
                 {isMobile ? (
@@ -347,5 +388,59 @@ export default function Accounts() {
             </div>
         </Space>
         </AdminPage>
+        <Modal
+            open={batchOpen}
+            title="批量发送邮件（全体存档）"
+            width={720}
+            okText="确认发送"
+            cancelText="取消"
+            confirmLoading={batchSend.isPending}
+            onCancel={() => setBatchOpen(false)}
+            onOk={() => batchForm.validateFields().then(values => batchSend.mutate(values))}
+            destroyOnClose
+        >
+            <Alert
+                type="warning"
+                showIcon
+                style={{ marginBottom: 16 }}
+                message={`将向全体 ${accounts.length} 个账号 / ${totalSaves} 个存档发送邮件，发送后无法撤回`}
+            />
+            <Form form={batchForm} layout="vertical" preserve={false}>
+                <MailContentFields form={batchForm} />
+                <div className="admin-form-section">
+                    <div className="admin-form-section-title">发送确认</div>
+                    <div className="mail-send-row">
+                        <span className="mail-send-preview">
+                            <span className="mail-inlbl">附件:</span>
+                            {attachmentSummary ? (
+                                <span className="admin-attach-chip">
+                                    <span className="admin-attach-chip-dot" />
+                                    {attachmentSummary}
+                                </span>
+                            ) : (
+                                <span className="hint">未选择附件</span>
+                            )}
+                        </span>
+                        <span className="mail-send-expiry">
+                            <span className="mail-inlbl">有效期:</span>
+                            <Form.Item
+                                name="expirationDays"
+                                rules={[
+                                    { required: true, message: "请输入有效天数" },
+                                    { type: "number", min: 1, max: 3650, message: "有效天数需在 1-3650 之间" },
+                                ]}
+                                style={{ marginBottom: 0, width: 96 }}
+                            >
+                                <InputNumber min={1} max={3650} precision={0} />
+                            </Form.Item>
+                        </span>
+                    </div>
+                    <Typography.Text type="secondary">
+                        目标固定为全体存档，发送前请核对附件摘要；附件类型包含付费星导石。
+                    </Typography.Text>
+                </div>
+            </Form>
+        </Modal>
+        </>
     )
 }

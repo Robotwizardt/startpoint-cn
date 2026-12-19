@@ -99,6 +99,8 @@ export const PLAYER_SAVE_EXCLUDED_TABLES: readonly PlayerSaveExcludedTableDefini
     { name: "players_follows", reason: "serverOperation" },
     { name: "players_scheduled_resource_state", reason: "serverConfig" },
     { name: "scheduled_resource_rules", reason: "serverConfig" },
+    { name: "scheduled_mail_deliveries", reason: "serverConfig" },
+    { name: "scheduled_mail_rules", reason: "serverConfig" },
 ]
 
 function quoteIdentifier(identifier: string): string {

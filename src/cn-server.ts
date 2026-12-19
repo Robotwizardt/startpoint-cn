@@ -104,6 +104,7 @@ import {
     ReceiveHistoryRetentionService,
     resolveReceiveHistoryRetentionConfig,
 } from "./lib/receive-history-retention";
+import { ScheduledMailService } from "./lib/scheduled-mail-service";
 const fastify = Fastify({
     logger: {
         level: "info"
@@ -123,6 +124,7 @@ const receiveHistoryRetentionService = new ReceiveHistoryRetentionService(
     resolveReceiveHistoryRetentionConfig(),
     { getNow: () => getRealNow() },
 );
+const scheduledMailService = new ScheduledMailService();
 
 // 部署姿态提示：不是安全控制，只是把"故意不安全"的面在启动时显式化。
 // loopback 绑定（私人部署默认形态）保持静默；其余绑定打印一次分级清单。
@@ -489,12 +491,14 @@ runtimeCoordinator = createRuntimeCoordinator({
         await fastify.ready();
         accountCleanupService.start();
         receiveHistoryRetentionService.start();
+        scheduledMailService.start();
     },
     listenHttp: async config => {
         await fastify.listen({ ...config.http });
         logDeploymentPosture(config.http.host);
     },
     closeHttp: async () => {
+        scheduledMailService.stop();
         await receiveHistoryRetentionService.stop();
         accountCleanupService.stop();
         await fastify.close();
