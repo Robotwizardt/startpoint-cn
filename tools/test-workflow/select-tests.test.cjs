@@ -1402,6 +1402,7 @@ test("generator aggregate includes both leaves while full covers both (R-19: no 
     assert.equal(AGGREGATE_GROUPS.full.includes("generator"), true) // R-19: generator 不再是孤儿
     assert.equal(AGGREGATE_GROUPS.full.includes("generator:mission-event"), true)
     assert.deepEqual(TEST_GROUPS["integration:cdn"].tests, [
+        "tests/dlc-node-integration.test.js",
         "tools/asset_mode.test.cjs",
         "tools/asset_mode_compiled_smoke.test.cjs",
         "tools/cdn_asset_import.test.cjs",

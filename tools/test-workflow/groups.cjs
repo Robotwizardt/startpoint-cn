@@ -775,6 +775,7 @@ const TEST_GROUPS = Object.freeze({
         execution: "serial",
         timeoutMs: 180_000,
         tests: [
+            "tests/dlc-node-integration.test.js",
             "tools/asset_mode.test.cjs",
             "tools/asset_mode_compiled_smoke.test.cjs",
             "tools/cdn_asset_import.test.cjs",
