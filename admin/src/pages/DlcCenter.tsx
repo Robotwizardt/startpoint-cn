@@ -87,6 +87,15 @@ function formatBytes(bytes: number): string {
     return `${bytes} B`
 }
 
+function getStudioUrl(baseUrl: string | undefined): string | null {
+    if (!baseUrl) return null
+    try {
+        return `${new URL(baseUrl).origin}/`
+    } catch {
+        return null
+    }
+}
+
 export default function DlcCenter() {
     const queryClient = useQueryClient()
     const [forceApply, setForceApply] = useState(false)
@@ -176,6 +185,7 @@ export default function DlcCenter() {
     const data = status.data
     const connected = data?.configured === true && data.node?.connected === true
     const hasActiveRooms = (data?.activeRooms ?? 0) > 0
+    const studioUrl = getStudioUrl(data?.node?.baseUrl)
 
     return (
         <AdminPage
@@ -265,6 +275,11 @@ export default function DlcCenter() {
                             >
                                 拉取并热更最新版本
                             </Button>
+                            {studioUrl && (
+                                <Button href={studioUrl} target="_blank" rel="noopener noreferrer">
+                                    打开 CDN 编辑台
+                                </Button>
+                            )}
                         </Space>
                     )}
                 </Card>
