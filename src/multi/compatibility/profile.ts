@@ -30,6 +30,13 @@ const BLOCKING_PROFILE_FIELDS = new Set<typeof PROFILE_FIELDS[number]>([
 ])
 const VERSION_HEADER_PATTERN = /^[\x21-\x7e]{1,64}$/
 const UNKNOWN_RESOURCE_VERSION = "unknown"
+const COMPATIBLE_APP_VER_GROUPS: readonly ReadonlySet<string>[] = Object.freeze([
+    new Set(["1.8.1", "1.8.4"]),
+])
+function isAppVerCompatible(hostAppVer: string, guestAppVer: string): boolean {
+    if (hostAppVer === guestAppVer) return true
+    return COMPATIBLE_APP_VER_GROUPS.some(group => group.has(hostAppVer) && group.has(guestAppVer))
+}
 
 export interface CompatibilityProfileSource {
     readonly cdnTargetVersion: string
@@ -152,7 +159,13 @@ export function compareCompatibility(
         differences.push({ field, host: host[field], guest: guest[field] })
     }
     return Object.freeze({
-        compatible: differences.every(difference => !BLOCKING_PROFILE_FIELDS.has(difference.field)),
+        compatible: differences.every(difference => {
+            if (!BLOCKING_PROFILE_FIELDS.has(difference.field)) return true
+            if (difference.field === "APP_VER") {
+                return isAppVerCompatible(String(difference.host), String(difference.guest))
+            }
+            return false
+        }),
         differences: Object.freeze(differences),
     })
 }
