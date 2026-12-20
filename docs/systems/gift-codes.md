@@ -21,7 +21,7 @@ POST /api/index.php/gift/receive
 body: { key: string }
 ```
 
-路由先校验请求对象、`viewer_id`、viewer session 和当前绑定的玩家存档；这些请求边界不合法时返回 HTTP 400，不进入礼包结果码。通过入口校验后，兑换服务返回的 `result_code` 包装在 HTTP 200 中。成功响应 `result_code=1`，`all_gift_info` 按奖励 `position` 返回 `type`、`type_id` 和 `number`。响应不新增客户端字段，也不携带数据库 ID、revision 或领取快照。
+路由先校验请求对象、`viewer_id`、viewer session 和当前绑定的玩家存档；这些请求边界不合法时返回 HTTP 400，不进入礼包结果码。通过入口校验后，兑换服务返回的 `result_code` 包装在 HTTP 200 中。成功响应 `result_code=1`，`all_gift_info` 按奖励 `position` 返回 `type`、`type_id` 和 `number`，同时通过 `projectRewardGrantAcquisitionFragment` 合并客户端公共同步字段（`item_list`、实际变动的 `user_info`、`character_list`、`equipment_list`、`over_max`，以及存在溢出转邮件风险时的 `mail_arrived`），使客户端无需重新登录即可实时刷新到账资产。响应不携带数据库 ID、revision 或领取快照。
 
 ## Code 与奖励校验
 

@@ -280,7 +280,7 @@
 - 请求 {key}（:25）。
 - successHandler :28-110：`data.all_gift_info` Array`[必]` :45-49，每项 {number Int`[必]` :65、type Int`[必]` :71、type_id Option&lt;Int&gt; :77}；`data.result_code` Int`[必]` :97-103（**data 内层 result_code**，非 data_headers）。
 
-**服务端发送** — server:`src/routes/api/gift.ts:63-88`：`data={result_code, all_gift_info[{type,type_id,number}]}` + 超容时合并 over_max/item_list/user_info.free_mana（:75-83）。type_id 为 undefined 的奖励在 msgpackr 下落为 nil→客户端 None，合法。
+**服务端发送** — server:`src/routes/api/gift.ts`、`src/lib/gift-code/redemption.ts`：`data={result_code, all_gift_info[{type,type_id,number}]}`，且成功时无条件通过公共响应管线合并 `item_list`、实际变动的 `user_info`（`free_vmoney`/`free_mana`/`exp_pool`）、`character_list`、`equipment_list`、`over_max` 及必要的 `mail_arrived`（客户端 `RealRemoteService.earlySuccessHandler` → `PlayerLogic.applyCommonResponse` 实时生效，无需重登）。type_id 为 undefined 的奖励在 msgpackr 下落为 nil→客户端 None，合法。
 
 **差集判定**：完全匹配，无缺口。WF 的"present"（登录/补偿发放）实际载体是 mail 族（`mail/receive`/`mail/receive_all`），已在 contract-audit-economy.md 覆盖，本篇不重复计。
 

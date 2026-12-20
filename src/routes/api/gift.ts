@@ -1,11 +1,11 @@
 import { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"
 import { resolvePlayerIdSync } from "../../data/activeAccount"
 import { getSession } from "../../data/domains/session"
+import { getPlayerMailCountSync } from "../../data/domains/mail"
 import { getPlayerSync } from "../../data/domains/player"
 import { SessionType } from "../../data/types"
 import { receiveGiftCodeSync } from "../../lib/gift-code/redemption"
 import { mergeCommonResponseFragments } from "../../lib/common-response/merge"
-import { projectItemOverflowCommonResponse } from "../../lib/item-overflow/common-response"
 import { generateDataHeaders } from "../../utils"
 
 function isRequestBody(value: unknown): value is Record<string, unknown> {
@@ -61,10 +61,10 @@ const routes = async (fastify: FastifyInstance) => {
         }
 
         reply.header("content-type", "application/x-msgpack")
-        const overflow = result.resultCode === 1 ? result.itemOverflow : undefined
-        const overMax = overflow === undefined
-            ? []
-            : projectItemOverflowCommonResponse(overflow.dispositions)
+        const commonResponse = result.resultCode === 1 ? result.commonResponse : undefined
+        const maySendOverflowMail = result.resultCode === 1
+            && ((result.itemOverflow?.dispositions.some(disposition => disposition.kind === "mail") ?? false)
+                || result.rewards.some(reward => reward.type === 8))
         const data: Record<string, unknown> = {
             result_code: result.resultCode,
             all_gift_info: result.rewards.map(reward => ({
@@ -72,14 +72,11 @@ const routes = async (fastify: FastifyInstance) => {
                 type_id: reward.typeId,
                 number: reward.number,
             })),
-            ...(overflow !== undefined && overMax.length > 0
-                ? mergeCommonResponseFragments([{
-                    over_max: overMax,
-                    item_list: overflow.itemList,
-                    ...(overflow.freeManaAfter !== null
-                        ? { user_info: { free_mana: overflow.freeManaAfter } }
-                        : {}),
-                }])
+            ...(commonResponse !== undefined || maySendOverflowMail
+                ? mergeCommonResponseFragments([
+                    ...(commonResponse !== undefined ? [commonResponse] : []),
+                    ...(maySendOverflowMail ? [{ mail_arrived: getPlayerMailCountSync(playerId, true) > 0 }] : []),
+                ])
                 : {}),
         }
         return reply.status(200).send({

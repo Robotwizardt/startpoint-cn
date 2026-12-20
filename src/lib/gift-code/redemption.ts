@@ -7,6 +7,8 @@ import {
     type RewardGrantCommand,
 } from "../reward-grant"
 import { createRewardGrantItemOverflowPolicy } from "../reward-grant-item-overflow"
+import { projectRewardGrantAcquisitionFragment } from "../common-response/acquisition"
+import type { CommonResponseFragment } from "../common-response/model"
 import { getRealNow } from "../../runtime/time/game-time"
 import { GIFT_TO_REWARD_TYPE, validateGiftCode, validateGiftRewards } from "./validation"
 import type { GiftReceiveResult, GiftReward } from "./types"
@@ -151,12 +153,34 @@ export function receiveGiftCodeSync(playerId: number, rawKey: unknown): GiftRece
         }
 
         const dispositions = collectRewardGrantItemOverflowDispositions(grant)
+        const soldOverflow = dispositions.some(disposition => disposition.kind === "sold")
+        const acquisition = projectRewardGrantAcquisitionFragment({ grant })
+        const touchedUserInfo: Record<string, number> = {}
+        const currencyWireMap = {
+            freeMana: "free_mana",
+            freeVmoney: "free_vmoney",
+            expPool: "exp_pool",
+        } as const
+        for (const currency of grant.assets.currencies) {
+            touchedUserInfo[currencyWireMap[currency.currency]] = currency.afterAmount
+        }
+        if (soldOverflow) {
+            touchedUserInfo.free_mana = grant.playerAfter.freeMana
+        }
+        const commonResponse: CommonResponseFragment = {
+            ...(Object.keys(touchedUserInfo).length > 0 ? { user_info: touchedUserInfo } : {}),
+            ...(acquisition.item_list ? { item_list: acquisition.item_list } : {}),
+            ...(acquisition.character_list ? { character_list: acquisition.character_list } : {}),
+            ...(acquisition.equipment_list ? { equipment_list: acquisition.equipment_list } : {}),
+            ...(acquisition.over_max ? { over_max: acquisition.over_max } : {}),
+        }
         return {
             // CN 1.8.1 MenuTopScene.RC_GIFT_KEY_OK = 1: successGiftHandler only
             // opens the reward dialog when the body result_code is exactly 1;
             // any other value (including 0) is shown as a gift error.
             resultCode: 1,
             rewards,
+            ...(Object.keys(commonResponse).length > 0 ? { commonResponse } : {}),
             ...(dispositions.length === 0
                 ? {}
                 : {
@@ -165,7 +189,7 @@ export function receiveGiftCodeSync(playerId: number, rawKey: unknown): GiftRece
                         itemList: Object.freeze(Object.fromEntries(
                             grant.assets.items.map(item => [String(item.itemId), item.afterAmount]),
                         )),
-                        freeManaAfter: dispositions.some(disposition => disposition.kind === "sold")
+                        freeManaAfter: soldOverflow
                             ? grant.playerAfter.freeMana
                             : null,
                     }),
