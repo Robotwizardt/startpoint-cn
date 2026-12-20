@@ -37,6 +37,7 @@
     "pack:bundle": "npm run build:bundle && npm run verify:bundle && node tools/server-bundle/pack.cjs",
     "verify:runtime-pack": "node tools/runtime-pack/verify.cjs",
     "build:admin": "npm run build --workspace=starpoint-admin",
+    "build:portal": "node node_modules/typescript/bin/tsc -p portal/tsconfig.json && node node_modules/vite/bin/vite.js build --config portal/vite.config.ts",
     "dev:admin": "npm run dev --workspace=starpoint-admin",
     "test:quick": "node tools/test-workflow/run.cjs --group quick",
     "test:changed": "node tools/test-workflow/run.cjs --changed",

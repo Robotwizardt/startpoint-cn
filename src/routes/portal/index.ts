@@ -1,0 +1,272 @@
+import bcrypt from "bcryptjs"
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"
+import {
+    createWebUserSync,
+    deleteWebUserSessionByTokenHashSync,
+    getValidWebUserSessionByTokenHashSync,
+    getWebUserByUsernameSync,
+    getWebUserByIdSync,
+    insertWebUserSessionSync,
+    listWebUserOverviewSync,
+    updateWebUserLastLoginSync,
+} from "../../data/domains/portal"
+import {
+    SESSION_TTL_MS,
+    buildClearSessionCookie,
+    buildSessionCookie,
+    generateSessionToken,
+    hashSessionToken,
+    isSecurePortalRequest,
+    normalizePortalUsername,
+    readPortalSessionToken,
+    requirePortalUser,
+    validatePortalPassword,
+    verifyPortalCsrf,
+} from "../../lib/portal/auth"
+import {
+    PortalError,
+    confirmBindCode,
+    renameAccountLabel,
+    renameDevice,
+    requestBindCode,
+    switchDeviceToAccount,
+    unbindDevice,
+    unbindGameAccount,
+} from "../../lib/portal/service"
+import { createRateLimiter, type RateLimiter, rateLimitRule } from "../../lib/rate-limit"
+import { getRealNowMs } from "../../runtime/time/game-time"
+
+const DUMMY_PASSWORD_HASH = bcrypt.hashSync("portal-dummy-password-not-used", 10)
+
+interface BodyRecord {
+    [key: string]: unknown
+}
+
+function bodyOf(request: FastifyRequest): BodyRecord {
+    const body = request.body
+    if (!body || typeof body !== "object" || Array.isArray(body)) return {}
+    return body as BodyRecord
+}
+
+function parsePositiveInt(value: unknown): number | null {
+    if (typeof value === "number") {
+        return Number.isSafeInteger(value) && value > 0 ? value : null
+    }
+    if (typeof value !== "string") return null
+    const trimmed = value.trim()
+    if (!/^\d+$/.test(trimmed)) return null
+    const parsed = Number(trimmed)
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null
+}
+
+function requirePositiveInt(value: unknown, code: string, message: string): number {
+    const parsed = parsePositiveInt(value)
+    if (parsed === null) throw new PortalError(400, code, message)
+    return parsed
+}
+
+function issuePortalSession(request: FastifyRequest, reply: FastifyReply, webUserId: number): void {
+    const nowMs = getRealNowMs()
+    const token = generateSessionToken()
+    insertWebUserSessionSync({
+        tokenHash: hashSessionToken(token),
+        webUserId,
+        createdAtMs: nowMs,
+        expiresAtMs: nowMs + SESSION_TTL_MS,
+    })
+    reply.header("set-cookie", buildSessionCookie(token, {
+        secure: isSecurePortalRequest(request),
+        maxAgeSeconds: Math.floor(SESSION_TTL_MS / 1000),
+    }))
+}
+
+function rateLimitPreHandler(limiter: RateLimiter) {
+    return async (request: FastifyRequest, reply: FastifyReply) => {
+        if (!limiter(request)) return
+        const retryAfterSeconds = Math.max(1, Math.ceil(limiter.rule.windowMs / 1000))
+        return reply
+            .header("retry-after", retryAfterSeconds)
+            .status(429)
+            .send({ error: "Too many requests", code: "RATE_LIMITED" })
+    }
+}
+
+const portalApiPlugin = async (fastify: FastifyInstance) => {
+    const authLimiter = createRateLimiter(rateLimitRule("PORTAL_AUTH", 15))
+    const bindLimiter = createRateLimiter(rateLimitRule("PORTAL_BIND", 10))
+
+    fastify.setErrorHandler((error, request, reply) => {
+        if (error instanceof PortalError) {
+            return reply.status(error.status).send({ error: error.message, code: error.code })
+        }
+        request.log.error(error)
+        return reply.status(500).send({ error: "Internal server error", code: "INTERNAL_ERROR" })
+    })
+
+    fastify.addHook("preHandler", async (request, reply) => {
+        if (!verifyPortalCsrf(request)) {
+            return reply.status(403).send({ error: "CSRF validation failed", code: "CSRF_REJECTED" })
+        }
+    })
+
+    fastify.post("/auth/register", { preHandler: rateLimitPreHandler(authLimiter) }, async (request, reply) => {
+        const body = bodyOf(request)
+        const username = normalizePortalUsername(body.username)
+        if (username === null) {
+            throw new PortalError(400, "INVALID_USERNAME", "用户名需为 3-32 位小写字母、数字、下划线或连字符")
+        }
+        const password = validatePortalPassword(body.password)
+        if (password === null) {
+            throw new PortalError(400, "INVALID_PASSWORD", "密码长度需为 8-72 位且不能为空白")
+        }
+        if (getWebUserByUsernameSync(username)) {
+            throw new PortalError(409, "USERNAME_TAKEN", "用户名已被使用")
+        }
+        const passwordHash = bcrypt.hashSync(password, 10)
+        const user = createWebUserSync({ username, passwordHash, status: "active" })
+        updateWebUserLastLoginSync(user.id, new Date(getRealNowMs()).toISOString())
+        issuePortalSession(request, reply, user.id)
+        return reply.status(200).send({ user: { id: user.id, username: user.username } })
+    })
+
+    fastify.post("/auth/login", { preHandler: rateLimitPreHandler(authLimiter) }, async (request, reply) => {
+        const body = bodyOf(request)
+        const username = normalizePortalUsername(body.username)
+        const password = typeof body.password === "string" ? body.password : null
+        const user = username !== null ? getWebUserByUsernameSync(username) : null
+        const passwordHash = user?.password_hash ?? DUMMY_PASSWORD_HASH
+        const passwordOk = password !== null && bcrypt.compareSync(password, passwordHash)
+        if (!user || !passwordOk || user.status !== "active") {
+            throw new PortalError(401, "INVALID_CREDENTIALS", "用户名或密码错误")
+        }
+        updateWebUserLastLoginSync(user.id, new Date(getRealNowMs()).toISOString())
+        issuePortalSession(request, reply, user.id)
+        return reply.status(200).send({ user: { id: user.id, username: user.username } })
+    })
+
+    fastify.post("/auth/logout", { preHandler: rateLimitPreHandler(authLimiter) }, async (request, reply) => {
+        const token = readPortalSessionToken(request)
+        if (token) {
+            deleteWebUserSessionByTokenHashSync(hashSessionToken(token))
+        }
+        reply.header("set-cookie", buildClearSessionCookie({ secure: isSecurePortalRequest(request) }))
+        return reply.status(200).send({ ok: true })
+    })
+
+    fastify.get("/auth/me", async (request, reply) => {
+        const portalUser = requirePortalUser(request, reply)
+        if (!portalUser) return
+        return reply.status(200).send({
+            authenticated: true,
+            user: { id: portalUser.webUserId, username: portalUser.username },
+        })
+    })
+
+    fastify.get("/overview", async (request, reply) => {
+        const portalUser = requirePortalUser(request, reply)
+        if (!portalUser) return
+        const overview = listWebUserOverviewSync(portalUser.webUserId)
+        return reply.status(200).send({
+            user: { id: portalUser.webUserId, username: portalUser.username },
+            accounts: overview.accounts,
+            devices: overview.devices,
+        })
+    })
+
+    fastify.post("/bind/request-code", { preHandler: rateLimitPreHandler(bindLimiter) }, async (request, reply) => {
+        const portalUser = requirePortalUser(request, reply)
+        if (!portalUser) return
+        const body = bodyOf(request)
+        const mode = body.mode
+        if (mode !== "account" && mode !== "device") {
+            throw new PortalError(400, "INVALID_MODE", "不支持的绑定模式")
+        }
+        const result = requestBindCode({
+            webUserId: portalUser.webUserId,
+            playerInput: body.playerInput,
+            mode,
+        })
+        return reply.status(200).send(result)
+    })
+
+    fastify.post("/bind/confirm", { preHandler: rateLimitPreHandler(bindLimiter) }, async (request, reply) => {
+        const portalUser = requirePortalUser(request, reply)
+        if (!portalUser) return
+        const body = bodyOf(request)
+        const challengeId = requirePositiveInt(body.challengeId, "INVALID_CHALLENGE", "无效的验证码请求")
+        const result = confirmBindCode({
+            webUserId: portalUser.webUserId,
+            challengeId,
+            code: body.code,
+            label: body.label,
+            deviceName: body.deviceName,
+        })
+        return reply.status(200).send({ ok: true, ...result })
+    })
+
+    fastify.post("/devices/switch-account", { preHandler: rateLimitPreHandler(bindLimiter) }, async (request, reply) => {
+        const portalUser = requirePortalUser(request, reply)
+        if (!portalUser) return
+        const body = bodyOf(request)
+        const deviceId = requirePositiveInt(body.deviceId, "INVALID_DEVICE", "无效的设备")
+        const gameAccountId = requirePositiveInt(body.gameAccountId, "INVALID_ACCOUNT", "无效的账号")
+        const result = switchDeviceToAccount({
+            webUserId: portalUser.webUserId,
+            deviceId,
+            gameAccountId,
+        })
+        return reply.status(200).send({ ok: true, ...result })
+    })
+
+    fastify.post("/devices/rename", { preHandler: rateLimitPreHandler(bindLimiter) }, async (request, reply) => {
+        const portalUser = requirePortalUser(request, reply)
+        if (!portalUser) return
+        const body = bodyOf(request)
+        const deviceId = requirePositiveInt(body.deviceId, "INVALID_DEVICE", "无效的设备")
+        const result = renameDevice({
+            webUserId: portalUser.webUserId,
+            deviceId,
+            deviceName: body.deviceName,
+        })
+        return reply.status(200).send({ ok: true, ...result })
+    })
+
+    fastify.post("/devices/unbind", { preHandler: rateLimitPreHandler(bindLimiter) }, async (request, reply) => {
+        const portalUser = requirePortalUser(request, reply)
+        if (!portalUser) return
+        const body = bodyOf(request)
+        const deviceId = requirePositiveInt(body.deviceId, "INVALID_DEVICE", "无效的设备")
+        const result = unbindDevice({
+            webUserId: portalUser.webUserId,
+            deviceId,
+        })
+        return reply.status(200).send({ ok: true, ...result })
+    })
+
+    fastify.post("/accounts/rename-label", { preHandler: rateLimitPreHandler(bindLimiter) }, async (request, reply) => {
+        const portalUser = requirePortalUser(request, reply)
+        if (!portalUser) return
+        const body = bodyOf(request)
+        const gameAccountId = requirePositiveInt(body.gameAccountId, "INVALID_ACCOUNT", "无效的账号")
+        const result = renameAccountLabel({
+            webUserId: portalUser.webUserId,
+            gameAccountId,
+            label: body.label,
+        })
+        return reply.status(200).send({ ok: true, ...result })
+    })
+
+    fastify.post("/accounts/unbind", { preHandler: rateLimitPreHandler(bindLimiter) }, async (request, reply) => {
+        const portalUser = requirePortalUser(request, reply)
+        if (!portalUser) return
+        const body = bodyOf(request)
+        const gameAccountId = requirePositiveInt(body.gameAccountId, "INVALID_ACCOUNT", "无效的账号")
+        unbindGameAccount({
+            webUserId: portalUser.webUserId,
+            gameAccountId,
+        })
+        return reply.status(200).send({ ok: true })
+    })
+}
+
+export default portalApiPlugin

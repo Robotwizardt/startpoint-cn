@@ -98,9 +98,10 @@ export function requireAdminBuild(projectRoot: string): RequiredAdminBuild {
 
 export function registerAdminUi(
     fastify: FastifyInstance,
-    options: { readonly projectRoot: string },
+    options: { readonly projectRoot: string; readonly redirectRootToAdmin?: boolean },
 ): void {
     const admin = requireAdminBuild(options.projectRoot)
+    const redirectRootToAdmin = options.redirectRootToAdmin !== false
 
     fastify.register(fastifyStatic, {
         root: admin.distDir,
@@ -108,7 +109,9 @@ export function registerAdminUi(
         decorateReply: false,
     })
 
-    fastify.get("/", (_request, reply) => reply.redirect("/admin/"))
+    if (redirectRootToAdmin) {
+        fastify.get("/", (_request, reply) => reply.redirect("/admin/"))
+    }
     fastify.get("/admin", (_request, reply) => reply.redirect("/admin/"))
 
     fastify.setNotFoundHandler((request, reply) => {

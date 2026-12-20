@@ -1,0 +1,775 @@
+"use strict"
+
+const assert = require("node:assert/strict")
+const fs = require("node:fs")
+const os = require("node:os")
+const path = require("node:path")
+const test = require("node:test")
+const Fastify = require("fastify")
+const bcrypt = require("bcryptjs")
+const { pack, unpack } = require("msgpackr")
+
+const databaseDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "portal-account-system-"))
+process.env.DATA_DIR = databaseDirectory
+process.env.RATE_LIMIT_PORTAL_AUTH_MAX = "1000"
+process.env.RATE_LIMIT_PORTAL_BIND_MAX = "1000"
+process.env.RATE_LIMIT_SIGNUP_MAX = "1000"
+process.env.RATE_LIMIT_TAKEOVER_MAX = "1000"
+
+require("./test-workflow/bootstrap.cjs").bootstrap()
+
+const restoreContentSnapshot = require("./helpers/install-bundled-gameplay-snapshot.cjs")
+    .installBundledGameplaySnapshot()
+process.once("exit", () => { restoreContentSnapshot() })
+
+const data = require("../src/data")
+const { getDb } = require("../src/data/db")
+const { insertAccountSync, getAccountSync } = require("../src/data/domains/account")
+const { insertDefaultPlayerSync, getPlayerSync } = require("../src/data/domains/player")
+const { insertDeviceBindingSync, getDeviceBindingSync } = require("../src/data/domains/session")
+const { getWebUserAccountByGameAccountIdSync, getWebUserDeviceSync, listWebUserOverviewSync } = require("../src/data/domains/portal")
+const { MailType } = require("../src/data/domains/mail")
+const { runDueAccountCleanupSync, setAccountAdminNoteSync, setAccountCleanupPolicySync } = require("../src/lib/account-cleanup")
+const { installTakeoverUdidGuard } = require("../src/lib/takeover-access")
+const { requireAdminApiToken } = require("../src/runtime/admin-auth")
+const { setServerTimeOffset, getTimeOffset } = require("../src/utils")
+const { createRoom, disbandRoom, addRoomMember } = require("../src/multi/room/manager")
+const { discoverPlayerOwnedTablesSync } = require("../src/data/player-save/registry")
+const { exportPlayerSaveV2Sync } = require("../src/data/player-save/v2")
+const { encodeCnMsgpackPayload, registerCnMsgpackOnSend } = require("../src/routes/cn/msgpack")
+const portalApiPlugin = require("../src/routes/portal/index").default
+const cnToolRoutes = require("../src/routes/cn/tool").default
+const cnLoadRoutes = require("../src/routes/cn/load").default
+const takeoverRoutes = require("../src/routes/cn/takeOver").default
+
+const previousTimeOffset = getTimeOffset()
+setServerTimeOffset(Date.parse("2024-08-14T12:00:00.000Z") - Date.now())
+
+let seq = 0
+function createAccount(label) {
+    const account = insertAccountSync({
+        appId: "wf_cn",
+        idpAlias: "",
+        idpCode: "test",
+        idpId: `${label}-${++seq}-${Date.now()}`,
+        status: "normal",
+    })
+    const player = insertDefaultPlayerSync(account.id)
+    return { account, player }
+}
+
+function createViewer(accountId, viewerId) {
+    getDb().prepare(`
+        INSERT INTO sessions (token, account_id, expires, type)
+        VALUES (?, ?, ?, 2)
+    `).run(String(viewerId), accountId, "2099-12-31T23:59:59.000Z")
+}
+
+function responseJson(response) {
+    return JSON.parse(response.payload)
+}
+
+function decodeResponse(response) {
+    const contentType = String(response.headers["content-type"] ?? "")
+    return contentType.includes("application/x-msgpack")
+        ? unpack(Buffer.from(response.body, "base64"))
+        : response.json()
+}
+
+function extractSessionCookie(response) {
+    const raw = response.headers["set-cookie"]
+    const first = Array.isArray(raw) ? raw[0] : raw
+    assert.ok(first, `missing set-cookie: ${response.payload}`)
+    const match = /wf_portal_session=([^;]+)/.exec(String(first))
+    assert.ok(match, `missing session cookie in ${first}`)
+    return `wf_portal_session=${match[1]}`
+}
+
+function portalRequest(method, url, body, cookie, extraHeaders = {}) {
+    const headers = { ...extraHeaders }
+    if (cookie) headers.cookie = cookie
+    if (body !== undefined) headers["content-type"] = "application/json"
+    if (method !== "GET") headers["x-portal-request"] = "1"
+    return app.inject({
+        method,
+        url,
+        headers,
+        payload: body === undefined ? undefined : JSON.stringify(body),
+    })
+}
+
+async function registerPortal(username, password = "Passw0rd!") {
+    const response = await portalRequest("POST", "/api/portal/auth/register", { username, password }, null)
+    assert.equal(response.statusCode, 200, response.payload)
+    return {
+        response,
+        cookie: extractSessionCookie(response),
+        user: responseJson(response).user,
+    }
+}
+
+function latestBindMail(playerId) {
+    return getDb().prepare(`
+        SELECT * FROM players_mails
+        WHERE player_id = ? AND reason_id = 999998
+        ORDER BY id DESC LIMIT 1
+    `).get(playerId)
+}
+
+function codeFromMail(mail) {
+    const match = /验证码为：(\d{6})/.exec(String(mail.description))
+    assert.ok(match, `code missing from mail: ${mail.description}`)
+    return match[1]
+}
+
+async function requestBindCode(cookie, playerInput, mode) {
+    const response = await portalRequest("POST", "/api/portal/bind/request-code", { playerInput, mode }, cookie)
+    return { response, body: responseJson(response) }
+}
+
+async function confirmBindCode(cookie, challengeId, code, extra = {}) {
+    return portalRequest("POST", "/api/portal/bind/confirm", { challengeId, code, ...extra }, cookie)
+}
+
+let app
+
+test.before(async () => {
+    data.initializeDatabase()
+    app = Fastify({ logger: false })
+    registerCnMsgpackOnSend(app, encodeCnMsgpackPayload)
+    app.addContentTypeParser(
+        "application/x-www-form-urlencoded",
+        { parseAs: "string" },
+        (_request, body, done) => done(null, unpack(Buffer.from(body, "base64"))),
+    )
+    installTakeoverUdidGuard(app)
+    await app.register(portalApiPlugin, { prefix: "/api/portal" })
+    await app.register(cnToolRoutes, { prefix: "/api/index.php/tool" })
+    await app.register(cnLoadRoutes, { prefix: "/api/index.php", assetProvider: { mode: "client-owned" } })
+    await app.register(takeoverRoutes, { prefix: "/api/index.php" })
+    await app.ready()
+})
+
+test.after(async () => {
+    await app.close()
+    data.closeDatabase()
+    restoreContentSnapshot()
+    setServerTimeOffset(previousTimeOffset)
+    fs.rmSync(databaseDirectory, { recursive: true, force: true })
+})
+
+test("portal auth register/login/logout/me and uniform credential errors", async () => {
+    const registered = await registerPortal("Alice_User")
+    assert.equal(registered.user.username, "alice_user")
+    const setCookie = String(registered.response.headers["set-cookie"])
+    assert.match(setCookie, /HttpOnly/)
+    assert.match(setCookie, /SameSite=Lax/)
+    assert.match(setCookie, /Path=\//)
+
+    const duplicate = await portalRequest("POST", "/api/portal/auth/register", {
+        username: "ALICE_USER",
+        password: "AnotherPass1!",
+    }, null)
+    assert.equal(duplicate.statusCode, 409)
+    assert.equal(responseJson(duplicate).code, "USERNAME_TAKEN")
+
+    const shortPassword = await portalRequest("POST", "/api/portal/auth/register", {
+        username: "shortpass",
+        password: "1234567",
+    }, null)
+    assert.equal(shortPassword.statusCode, 400)
+    assert.equal(responseJson(shortPassword).code, "INVALID_PASSWORD")
+
+    const badUsername = await portalRequest("POST", "/api/portal/auth/register", {
+        username: "Bad User!",
+        password: "Passw0rd!",
+    }, null)
+    assert.equal(badUsername.statusCode, 400)
+    assert.equal(responseJson(badUsername).code, "INVALID_USERNAME")
+
+    const wrongPassword = await portalRequest("POST", "/api/portal/auth/login", {
+        username: "alice_user",
+        password: "WrongPass1!",
+    }, null)
+    const unknownUser = await portalRequest("POST", "/api/portal/auth/login", {
+        username: "nobody_here",
+        password: "WrongPass1!",
+    }, null)
+    assert.equal(wrongPassword.statusCode, 401)
+    assert.equal(unknownUser.statusCode, 401)
+    assert.deepEqual(responseJson(wrongPassword), responseJson(unknownUser))
+    assert.equal(responseJson(wrongPassword).code, "INVALID_CREDENTIALS")
+
+    const login = await portalRequest("POST", "/api/portal/auth/login", {
+        username: "ALICE_USER",
+        password: "Passw0rd!",
+    }, null)
+    assert.equal(login.statusCode, 200, login.payload)
+    const loginCookie = extractSessionCookie(login)
+
+    const me = await portalRequest("GET", "/api/portal/auth/me", undefined, loginCookie)
+    assert.equal(me.statusCode, 200)
+    assert.deepEqual(responseJson(me), {
+        authenticated: true,
+        user: { id: registered.user.id, username: "alice_user" },
+    })
+
+    const noCookie = await portalRequest("GET", "/api/portal/auth/me", undefined, null)
+    assert.equal(noCookie.statusCode, 401)
+
+    const logout = await portalRequest("POST", "/api/portal/auth/logout", {}, loginCookie)
+    assert.equal(logout.statusCode, 200)
+    assert.match(String(logout.headers["set-cookie"]), /Max-Age=0/)
+    const afterLogout = await portalRequest("GET", "/api/portal/auth/me", undefined, loginCookie)
+    assert.equal(afterLogout.statusCode, 401)
+})
+
+test("portal CSRF rejects missing header and mismatched Origin", async () => {
+    const missingHeader = await app.inject({
+        method: "POST",
+        url: "/api/portal/auth/register",
+        headers: { "content-type": "application/json" },
+        payload: JSON.stringify({ username: "csrf_user", password: "Passw0rd!" }),
+    })
+    assert.equal(missingHeader.statusCode, 403)
+    assert.equal(responseJson(missingHeader).code, "CSRF_REJECTED")
+
+    const badOrigin = await app.inject({
+        method: "POST",
+        url: "/api/portal/auth/register",
+        headers: {
+            "content-type": "application/json",
+            "x-portal-request": "1",
+            host: "portal.example.com",
+            origin: "http://evil.example",
+        },
+        payload: JSON.stringify({ username: "csrf_user2", password: "Passw0rd!" }),
+    })
+    assert.equal(badOrigin.statusCode, 403)
+    assert.equal(responseJson(badOrigin).code, "CSRF_REJECTED")
+
+    const sameOrigin = await app.inject({
+        method: "POST",
+        url: "/api/portal/auth/register",
+        headers: {
+            "content-type": "application/json",
+            "x-portal-request": "1",
+            host: "portal.example.com",
+            origin: "http://portal.example.com",
+        },
+        payload: JSON.stringify({ username: "csrf_user3", password: "Passw0rd!" }),
+    })
+    assert.equal(sameOrigin.statusCode, 200, sameOrigin.payload)
+})
+
+test("admin API scope rejects player portal cookie while portal stays outside admin auth", async (t) => {
+    const { cookie } = await registerPortal("admin_iso_user")
+    const adminApp = Fastify({ logger: false })
+    adminApp.register(async (scope) => {
+        requireAdminApiToken(scope, "test-admin-token")
+        scope.get("/api/server/accounts", async () => ({ ok: true }))
+        scope.get("/api/player/list", async () => ({ ok: true }))
+        scope.get("/api/dlc/status", async () => ({ ok: true }))
+    })
+    adminApp.register(portalApiPlugin, { prefix: "/api/portal" })
+    await adminApp.ready()
+    t.after(() => adminApp.close())
+
+    for (const url of ["/api/server/accounts", "/api/player/list", "/api/dlc/status"]) {
+        const response = await adminApp.inject({
+            method: "GET",
+            url,
+            headers: { cookie, authorization: `Bearer ${cookie}` },
+        })
+        assert.equal(response.statusCode, 401, `${url}: ${response.payload}`)
+    }
+
+    const adminOk = await adminApp.inject({
+        method: "GET",
+        url: "/api/server/accounts",
+        headers: { authorization: "Bearer test-admin-token" },
+    })
+    assert.equal(adminOk.statusCode, 200)
+
+    const portalMe = await adminApp.inject({
+        method: "GET",
+        url: "/api/portal/auth/me",
+        headers: { cookie },
+    })
+    assert.equal(portalMe.statusCode, 200, portalMe.payload)
+})
+
+test("bind account flow: mail, attempts lockout, real-time expiry, replay, ownership protection", async () => {
+    const { cookie, user } = await registerPortal("bind_owner")
+    const { account, player } = createAccount("bind-account")
+    const viewerId = 910000001
+    createViewer(account.id, viewerId)
+    insertDeviceBindingSync(710001, account.id)
+    getDb().prepare("UPDATE accounts SET takeover_udid = ? WHERE id = ?").run("udid-bind-account", account.id)
+
+    const first = await requestBindCode(cookie, String(viewerId), "account")
+    assert.equal(first.response.statusCode, 200, first.response.payload)
+    assert.equal(first.body.mode, "account")
+    assert.equal(first.body.expiresInSeconds, 600)
+    const challengeId = first.body.challengeId
+    const mail = latestBindMail(player.id)
+    assert.ok(mail)
+    assert.equal(mail.type, MailType.FREE_MANA)
+    assert.equal(mail.number, 1)
+    assert.equal(mail.type_id, null)
+    assert.equal(mail.reward_period_limited, 1)
+    assert.equal(mail.receive_time, "0000-00-00 00:00:00")
+    assert.match(mail.description, /::item::/)
+    assert.match(mail.create_time, /^2024-08-14/)
+    assert.match(mail.reward_limit_time, /^2024-08-15/)
+    const code = codeFromMail(mail)
+    const audit = getDb().prepare(`
+        SELECT detail FROM web_account_audit
+        WHERE web_user_id = ? AND action = 'bind_code_requested'
+        ORDER BY id DESC LIMIT 1
+    `).get(user.id)
+    assert.ok(audit)
+    assert.ok(!String(audit.detail).includes(code))
+
+    const wrongCode = code === "000000" ? "111111" : "000000"
+    for (let i = 1; i <= 5; i++) {
+        const wrong = await confirmBindCode(cookie, challengeId, wrongCode)
+        assert.equal(wrong.statusCode, 400, wrong.payload)
+        assert.equal(responseJson(wrong).code, "CODE_INVALID")
+        const row = getDb().prepare("SELECT attempts FROM web_bind_codes WHERE id = ?").get(challengeId)
+        assert.equal(row.attempts, i)
+    }
+    const locked = await confirmBindCode(cookie, challengeId, code)
+    assert.equal(locked.statusCode, 429)
+    assert.equal(responseJson(locked).code, "CODE_TOO_MANY_ATTEMPTS")
+
+    const cooldown = await requestBindCode(cookie, String(viewerId), "account")
+    assert.equal(cooldown.response.statusCode, 429)
+    assert.equal(cooldown.body.code, "CODE_RATE_LIMITED")
+
+    getDb().prepare("UPDATE web_bind_codes SET created_at_ms = created_at_ms - ? WHERE id = ?")
+        .run(61_000, challengeId)
+    const second = await requestBindCode(cookie, String(viewerId), "account")
+    assert.equal(second.response.statusCode, 200, second.response.payload)
+    const secondMail = latestBindMail(player.id)
+    const secondCode = codeFromMail(secondMail)
+    const confirmed = await confirmBindCode(cookie, second.body.challengeId, secondCode, { label: "主账号" })
+    assert.equal(confirmed.statusCode, 200, confirmed.payload)
+    assert.equal(responseJson(confirmed).mode, "account")
+    assert.equal(responseJson(confirmed).gameAccountId, account.id)
+
+    const boundAccount = getWebUserAccountByGameAccountIdSync(account.id)
+    assert.ok(boundAccount)
+    assert.equal(boundAccount.web_user_id, user.id)
+    assert.equal(boundAccount.active_device_id, 710001)
+    assert.equal(boundAccount.label, "主账号")
+    const boundDevice = getWebUserDeviceSync(710001)
+    assert.ok(boundDevice)
+    assert.equal(boundDevice.web_user_id, user.id)
+    assert.equal(boundDevice.bound_udid, "udid-bind-account")
+
+    const replay = await confirmBindCode(cookie, second.body.challengeId, secondCode)
+    assert.equal(replay.statusCode, 409)
+    assert.equal(responseJson(replay).code, "CODE_ALREADY_USED")
+
+    const other = await registerPortal("bind_other")
+    const steal = await requestBindCode(other.cookie, String(viewerId), "account")
+    assert.equal(steal.response.statusCode, 409)
+    assert.equal(steal.body.code, "ACCOUNT_ALREADY_BOUND")
+    const duplicateOwn = await requestBindCode(cookie, String(viewerId), "account")
+    assert.equal(duplicateOwn.response.statusCode, 409)
+    assert.equal(duplicateOwn.body.code, "ACCOUNT_ALREADY_BOUND_TO_YOU")
+
+    const overview = listWebUserOverviewSync(user.id)
+    assert.equal(overview.accounts.length, 1)
+    assert.equal(overview.accounts[0].gameAccountId, account.id)
+    assert.equal(overview.accounts[0].viewerId, viewerId)
+    assert.equal(overview.devices.length, 1)
+    assert.equal(overview.devices[0].deviceId, 710001)
+
+    // Real-time expiry must reject even while the virtual game clock is in 2024.
+    const { account: expAccount, player: expPlayer } = createAccount("bind-expiry")
+    const expViewer = 910000002
+    createViewer(expAccount.id, expViewer)
+    insertDeviceBindingSync(710002, expAccount.id)
+    const expRequest = await requestBindCode(cookie, String(expViewer), "account")
+    assert.equal(expRequest.response.statusCode, 200, expRequest.response.payload)
+    const expCode = codeFromMail(latestBindMail(expPlayer.id))
+    getDb().prepare("UPDATE web_bind_codes SET expires_at_ms = ? WHERE id = ?")
+        .run(Date.now() - 1000, expRequest.body.challengeId)
+    const expired = await confirmBindCode(cookie, expRequest.body.challengeId, expCode)
+    assert.equal(expired.statusCode, 400)
+    assert.equal(responseJson(expired).code, "CODE_EXPIRED")
+
+    // accounts.id lookup works when no viewer session token matches.
+    const { account: idAccount } = createAccount("bind-by-account-id")
+    const byId = await requestBindCode(cookie, idAccount.id, "account")
+    assert.equal(byId.response.statusCode, 200, byId.response.payload)
+    const idRow = getDb().prepare("SELECT target_game_account_id FROM web_bind_codes WHERE id = ?")
+        .get(byId.body.challengeId)
+    assert.equal(idRow.target_game_account_id, idAccount.id)
+})
+
+test("bind second device flow preserves temporary shell account", async () => {
+    const { cookie, user } = await registerPortal("device_owner")
+    const { account: shell, player: shellPlayer } = createAccount("device-shell")
+    const viewerId = 910000011
+    createViewer(shell.id, viewerId)
+    insertDeviceBindingSync(710011, shell.id)
+
+    const request = await requestBindCode(cookie, String(viewerId), "device")
+    assert.equal(request.response.statusCode, 200, request.response.payload)
+    const mail = latestBindMail(shellPlayer.id)
+    assert.equal(mail.subject, "新设备验证验证码")
+    const code = codeFromMail(mail)
+    const confirmed = await confirmBindCode(cookie, request.body.challengeId, code, { deviceName: "备用设备" })
+    assert.equal(confirmed.statusCode, 200, confirmed.payload)
+    assert.equal(responseJson(confirmed).mode, "device")
+    assert.equal(responseJson(confirmed).deviceId, 710011)
+
+    assert.ok(getAccountSync(shell.id), "shell account must be preserved")
+    assert.ok(getPlayerSync(shellPlayer.id), "shell player save must be preserved")
+    const device = getWebUserDeviceSync(710011)
+    assert.ok(device)
+    assert.equal(device.web_user_id, user.id)
+    assert.equal(device.device_name, "备用设备")
+    assert.equal(getWebUserAccountByGameAccountIdSync(shell.id), null)
+    const audit = getDb().prepare(`
+        SELECT 1 FROM web_account_audit WHERE web_user_id = ? AND action = 'bind_device'
+    `).get(user.id)
+    assert.ok(audit)
+})
+
+test("auto-kick on /tool/signup, untrusted device 403, co-op 409, legacy 516 guard", async (t) => {
+    const { cookie, user } = await registerPortal("autokick_owner")
+    const { account, player } = createAccount("autokick-main")
+    const viewerId = 910000021
+    createViewer(account.id, viewerId)
+    insertDeviceBindingSync(710021, account.id)
+    getDb().prepare("UPDATE accounts SET takeover_udid = ? WHERE id = ?").run("udid-device-A", account.id)
+
+    const bindMain = await requestBindCode(cookie, String(viewerId), "account")
+    assert.equal(bindMain.response.statusCode, 200, bindMain.response.payload)
+    const bindMainCode = codeFromMail(latestBindMail(player.id))
+    const bindMainConfirm = await confirmBindCode(cookie, bindMain.body.challengeId, bindMainCode)
+    assert.equal(bindMainConfirm.statusCode, 200, bindMainConfirm.payload)
+
+    const { account: shell, player: shellPlayer } = createAccount("autokick-shell")
+    const shellViewer = 910000022
+    createViewer(shell.id, shellViewer)
+    insertDeviceBindingSync(710022, shell.id)
+    const bindShell = await requestBindCode(cookie, String(shellViewer), "device")
+    assert.equal(bindShell.response.statusCode, 200, bindShell.response.payload)
+    const bindShellCode = codeFromMail(latestBindMail(shellPlayer.id))
+    const bindShellConfirm = await confirmBindCode(cookie, bindShell.body.challengeId, bindShellCode, { deviceName: "Device B" })
+    assert.equal(bindShellConfirm.statusCode, 200, bindShellConfirm.payload)
+
+    // Device B is trusted for this web user and now points at the web-bound main account.
+    getDb().prepare("UPDATE device_bindings SET account_id = ? WHERE device_id = ?").run(account.id, 710022)
+
+    // Untrusted device C rejected with 403.
+    insertDeviceBindingSync(710023, account.id)
+    const untrusted = await app.inject({
+        method: "POST",
+        url: "/api/index.php/tool/signup",
+        headers: { "content-type": "application/json", udid: "udid-device-C" },
+        payload: { device_id: 710023, channelNo: "test" },
+    })
+    assert.equal(untrusted.statusCode, 403)
+    assert.match(responseJson(untrusted).error, /Untrusted device/)
+    const deniedAudit = getDb().prepare(`
+        SELECT 1 FROM web_account_audit WHERE web_user_id = ? AND action = 'denied_untrusted_device'
+    `).get(user.id)
+    assert.ok(deniedAudit)
+
+    // Co-op active room guard on cross-device auto-kick.
+    const room = createRoom(viewerId, player.id, 1, 1, 1001001, 0, 341005)
+    try {
+        const coopRejected = await app.inject({
+            method: "POST",
+            url: "/api/index.php/tool/signup",
+            headers: { "content-type": "application/json", udid: "udid-device-B" },
+            payload: { device_id: 710022, channelNo: "test" },
+        })
+        assert.equal(coopRejected.statusCode, 409, coopRejected.body)
+        assert.match(responseJson(coopRejected).error, /multiplayer room/)
+    } finally {
+        disbandRoom(room.room_number)
+    }
+    const coopAudit = getDb().prepare(`
+        SELECT 1 FROM web_account_audit WHERE web_user_id = ? AND action = 'denied_coop_active'
+    `).get(user.id)
+    assert.ok(coopAudit)
+
+    // Auto-kick: device B logs into the web-bound account.
+    const autoKick = await app.inject({
+        method: "POST",
+        url: "/api/index.php/tool/signup",
+        headers: { "content-type": "application/json", udid: "udid-device-B-real" },
+        payload: { device_id: 710022, channelNo: "test" },
+    })
+    assert.equal(autoKick.statusCode, 200, autoKick.body)
+    const decoded = decodeResponse(autoKick)
+    assert.ok(decoded.data_headers.viewer_id)
+    const bound = getWebUserAccountByGameAccountIdSync(account.id)
+    assert.equal(bound.active_device_id, 710022)
+    assert.equal(getAccountSync(account.id).takeoverUdid, "udid-device-B-real")
+    assert.equal(getWebUserDeviceSync(710022).bound_udid, "udid-device-B-real")
+    assert.ok(getDb().prepare(`
+        SELECT 1 FROM web_account_audit WHERE web_user_id = ? AND action = 'auto_kick'
+    `).get(user.id))
+
+    const oldAccess = await app.inject({
+        method: "POST",
+        url: "/api/index.php/tool/get_header_response",
+        headers: { "content-type": "application/json", udid: "udid-device-A" },
+        payload: { viewer_id: viewerId },
+    })
+    assert.equal(oldAccess.statusCode, 200)
+    assert.equal(decodeResponse(oldAccess).data_headers.result_code, 516)
+
+    const newAccess = await app.inject({
+        method: "POST",
+        url: "/api/index.php/tool/get_header_response",
+        headers: { "content-type": "application/json", udid: "udid-device-B-real" },
+        payload: { viewer_id: viewerId },
+    })
+    assert.equal(newAccess.statusCode, 200)
+    assert.notEqual(decodeResponse(newAccess).data_headers.result_code, 516)
+})
+
+test("legacy unbound /tool/signup behavior is unchanged", async () => {
+    const legacyDevice = 710031
+    const first = await app.inject({
+        method: "POST",
+        url: "/api/index.php/tool/signup",
+        headers: { "content-type": "application/json", udid: "legacy-udid" },
+        payload: { device_id: legacyDevice, channelNo: "test" },
+    })
+    assert.equal(first.statusCode, 200, first.body)
+    const firstDecoded = decodeResponse(first)
+    assert.equal(firstDecoded.data.newAccount, 1)
+    const viewerId = firstDecoded.data_headers.viewer_id
+    assert.ok(viewerId)
+    const binding = getDeviceBindingSync(legacyDevice)
+    assert.ok(binding)
+
+    const second = await app.inject({
+        method: "POST",
+        url: "/api/index.php/tool/signup",
+        headers: { "content-type": "application/json", udid: "legacy-udid" },
+        payload: { device_id: legacyDevice, channelNo: "test" },
+    })
+    assert.equal(second.statusCode, 200, second.body)
+    const secondDecoded = decodeResponse(second)
+    assert.equal(secondDecoded.data.newAccount, 0)
+    assert.equal(secondDecoded.data_headers.viewer_id, viewerId)
+    assert.equal(getAccountSync(binding.account_id).takeoverUdid, null)
+})
+
+test("switch device account updates bindings, blocks active room, and /load returns 516", async (t) => {
+    const { cookie, user } = await registerPortal("switch_owner")
+    const { account: accountA, player: playerA } = createAccount("switch-A")
+    const { account: accountB, player: playerB } = createAccount("switch-B")
+    const viewerA = 910000041
+    const viewerB = 910000042
+    createViewer(accountA.id, viewerA)
+    createViewer(accountB.id, viewerB)
+    insertDeviceBindingSync(710041, accountA.id)
+    insertDeviceBindingSync(710042, accountB.id)
+    getDb().prepare("UPDATE accounts SET takeover_udid = ? WHERE id = ?").run("udid-switch-A", accountA.id)
+    getDb().prepare("UPDATE accounts SET takeover_udid = ? WHERE id = ?").run("udid-switch-B", accountB.id)
+
+    for (const [viewer, player, account] of [
+        [viewerA, playerA, accountA],
+        [viewerB, playerB, accountB],
+    ]) {
+        const request = await requestBindCode(cookie, String(viewer), "account")
+        assert.equal(request.response.statusCode, 200, request.response.payload)
+        const code = codeFromMail(latestBindMail(player.id))
+        const confirmed = await confirmBindCode(cookie, request.body.challengeId, code)
+        assert.equal(confirmed.statusCode, 200, confirmed.payload)
+        assert.equal(getWebUserAccountByGameAccountIdSync(account.id).web_user_id, user.id)
+    }
+
+    const room = createRoom(viewerA, playerA.id, 1, 1, 1001001, 0, 341005)
+    try {
+        const blocked = await portalRequest("POST", "/api/portal/devices/switch-account", {
+            deviceId: 710042,
+            gameAccountId: accountA.id,
+        }, cookie)
+        assert.equal(blocked.statusCode, 409, blocked.payload)
+        assert.equal(responseJson(blocked).code, "ACTIVE_MULTI_ROOM")
+    } finally {
+        disbandRoom(room.room_number)
+    }
+
+    const switched = await portalRequest("POST", "/api/portal/devices/switch-account", {
+        deviceId: 710042,
+        gameAccountId: accountA.id,
+    }, cookie)
+    assert.equal(switched.statusCode, 200, switched.payload)
+    assert.equal(responseJson(switched).previousGameAccountId, accountB.id)
+    assert.equal(getDeviceBindingSync(710042).account_id, accountA.id)
+    assert.equal(getWebUserAccountByGameAccountIdSync(accountA.id).active_device_id, 710042)
+    assert.equal(getAccountSync(accountA.id).takeoverUdid, "udid-switch-B")
+    assert.equal(getWebUserAccountByGameAccountIdSync(accountB.id).active_device_id, null)
+    assert.equal(getAccountSync(accountB.id).takeoverUdid, null)
+
+    const staleLoad = await app.inject({
+        method: "POST",
+        url: "/api/index.php/load",
+        headers: {
+            "content-type": "application/x-www-form-urlencoded",
+            res_ver: "1.4.54",
+        },
+        payload: pack({ keychain: viewerB, device_id: 710042, device_token: "test" }).toString("base64"),
+    })
+    assert.equal(staleLoad.statusCode, 200, staleLoad.body)
+    assert.equal(decodeResponse(staleLoad).data_headers.result_code, 516)
+})
+
+test("cleanup skips web-bound accounts and legacy takeover rejects web-bound target/source", async () => {
+    const { user } = await registerPortal("cleanup_owner")
+    const { account: boundAccount } = createAccount("cleanup-bound")
+    getDb().prepare("INSERT INTO web_user_accounts (game_account_id, web_user_id, linked_at) VALUES (?, ?, ?)")
+        .run(boundAccount.id, user.id, new Date().toISOString())
+    setAccountAdminNoteSync(boundAccount.id, null)
+    setAccountCleanupPolicySync(boundAccount.id, "delete_after_timeout", new Date(Date.now() - 30 * 24 * 60 * 60 * 1000))
+    assert.equal(getAccountSync(boundAccount.id).adminNote, null)
+    assert.equal(runDueAccountCleanupSync(new Date()), 0)
+    assert.ok(getAccountSync(boundAccount.id))
+
+    // Target is web-bound.
+    const { account: target } = createAccount("takeover-web-target")
+    const targetViewer = 910000051
+    createViewer(target.id, targetViewer)
+    getDb().prepare("UPDATE accounts SET takeover_password_hash = ?, takeover_udid = ? WHERE id = ?")
+        .run(bcrypt.hashSync("Abc12345", 4), "takeover-target-udid", target.id)
+    getDb().prepare("INSERT INTO web_user_accounts (game_account_id, web_user_id, linked_at) VALUES (?, ?, ?)")
+        .run(target.id, user.id, new Date().toISOString())
+
+    const { account: source } = createAccount("takeover-web-source")
+    const sourceViewer = 910000052
+    createViewer(source.id, sourceViewer)
+    insertDeviceBindingSync(710052, source.id)
+
+    const rejectedTarget = await app.inject({
+        method: "POST",
+        url: "/api/index.php/take_over/take_over_by_take_over_data",
+        headers: { "content-type": "application/json", udid: "new-udid" },
+        payload: {
+            viewer_id: sourceViewer,
+            input_viewer_id: targetViewer,
+            input_password: "Abc12345",
+            device_id: 710052,
+        },
+    })
+    assert.equal(rejectedTarget.statusCode, 200)
+    assert.equal(decodeResponse(rejectedTarget).data_headers.result_code, 3204)
+    assert.ok(getAccountSync(target.id))
+    assert.ok(getAccountSync(source.id))
+
+    // Source is web-bound; target is not.
+    const { account: unboundTarget } = createAccount("takeover-unbound-target")
+    const unboundTargetViewer = 910000053
+    createViewer(unboundTarget.id, unboundTargetViewer)
+    getDb().prepare("UPDATE accounts SET takeover_password_hash = ?, takeover_udid = ? WHERE id = ?")
+        .run(bcrypt.hashSync("Abc12345", 4), "takeover-unbound-target-udid", unboundTarget.id)
+
+    const { account: boundSource } = createAccount("takeover-bound-source")
+    const boundSourceViewer = 910000054
+    createViewer(boundSource.id, boundSourceViewer)
+    getDb().prepare("UPDATE accounts SET takeover_udid = ? WHERE id = ?").run("bound-source-udid", boundSource.id)
+    insertDeviceBindingSync(710054, boundSource.id)
+    getDb().prepare("INSERT INTO web_user_accounts (game_account_id, web_user_id, linked_at) VALUES (?, ?, ?)")
+        .run(boundSource.id, user.id, new Date().toISOString())
+
+    const rejectedSource = await app.inject({
+        method: "POST",
+        url: "/api/index.php/take_over/take_over_by_take_over_data",
+        headers: { "content-type": "application/json", udid: "bound-source-udid" },
+        payload: {
+            viewer_id: boundSourceViewer,
+            input_viewer_id: unboundTargetViewer,
+            input_password: "Abc12345",
+            device_id: 710054,
+        },
+    })
+    assert.equal(rejectedSource.statusCode, 200)
+    assert.equal(decodeResponse(rejectedSource).data_headers.result_code, 3204)
+    assert.ok(getAccountSync(boundSource.id))
+    assert.ok(getAccountSync(unboundTarget.id))
+})
+
+test("rename/unbind never touch admin_note or delete accounts and saves", async () => {
+    const { cookie, user } = await registerPortal("manage_owner")
+    const { account, player } = createAccount("manage-account")
+    const viewerId = 910000061
+    createViewer(account.id, viewerId)
+    insertDeviceBindingSync(710061, account.id)
+    getDb().prepare("UPDATE accounts SET takeover_udid = ? WHERE id = ?").run("udid-manage", account.id)
+    setAccountAdminNoteSync(account.id, "管理员备注")
+
+    const bind = await requestBindCode(cookie, String(viewerId), "account")
+    const code = codeFromMail(latestBindMail(player.id))
+    const confirmed = await confirmBindCode(cookie, bind.body.challengeId, code, { label: "初始" })
+    assert.equal(confirmed.statusCode, 200, confirmed.payload)
+
+    const renameDevice = await portalRequest("POST", "/api/portal/devices/rename", {
+        deviceId: 710061,
+        deviceName: "  新设备名  ",
+    }, cookie)
+    assert.equal(renameDevice.statusCode, 200, renameDevice.payload)
+    assert.equal(responseJson(renameDevice).deviceName, "新设备名")
+    assert.equal(getWebUserDeviceSync(710061).device_name, "新设备名")
+
+    const renameLabel = await portalRequest("POST", "/api/portal/accounts/rename-label", {
+        gameAccountId: account.id,
+        label: "  新标签  ",
+    }, cookie)
+    assert.equal(renameLabel.statusCode, 200, renameLabel.payload)
+    assert.equal(responseJson(renameLabel).label, "新标签")
+    assert.equal(getWebUserAccountByGameAccountIdSync(account.id).label, "新标签")
+    assert.equal(getAccountSync(account.id).adminNote, "管理员备注")
+
+    const unbindDevice = await portalRequest("POST", "/api/portal/devices/unbind", {
+        deviceId: 710061,
+    }, cookie)
+    assert.equal(unbindDevice.statusCode, 200, unbindDevice.payload)
+    assert.equal(getWebUserDeviceSync(710061), null)
+    assert.equal(getWebUserAccountByGameAccountIdSync(account.id).active_device_id, null)
+    assert.equal(getAccountSync(account.id).takeoverUdid, null)
+    assert.ok(getDeviceBindingSync(710061), "device_bindings must be preserved")
+    assert.ok(getAccountSync(account.id))
+    assert.ok(getPlayerSync(player.id))
+    assert.equal(getAccountSync(account.id).adminNote, "管理员备注")
+
+    const unbindAccount = await portalRequest("POST", "/api/portal/accounts/unbind", {
+        gameAccountId: account.id,
+    }, cookie)
+    assert.equal(unbindAccount.statusCode, 200, unbindAccount.payload)
+    assert.equal(getWebUserAccountByGameAccountIdSync(account.id), null)
+    assert.ok(getAccountSync(account.id))
+    assert.ok(getPlayerSync(player.id))
+    assert.equal(getAccountSync(account.id).adminNote, "管理员备注")
+    const overview = listWebUserOverviewSync(user.id)
+    assert.equal(overview.accounts.length, 0)
+})
+
+test("player-owned table discovery and V2 save export exclude all web_* tables", () => {
+    const tables = discoverPlayerOwnedTablesSync(getDb())
+    assert.ok(tables.length > 0)
+    assert.equal(tables.filter(name => name.startsWith("web_")).length, 0)
+    for (const table of ["web_users", "web_user_sessions", "web_user_accounts", "web_user_devices", "web_bind_codes", "web_account_audit"]) {
+        assert.ok(!tables.includes(table), `${table} must not be player-owned`)
+    }
+
+    const { player } = createAccount("save-export")
+    const snapshot = exportPlayerSaveV2Sync(player.id)
+    for (const domain of Object.values(snapshot.domains)) {
+        for (const tableName of Object.keys(domain.tables)) {
+            assert.ok(!tableName.startsWith("web_"), `${tableName} leaked into V2 save export`)
+        }
+    }
+})

@@ -102,6 +102,8 @@ test.after(async () => {
 test("receives a Chinese code once and projects all six rewards in protocol order", async () => {
     const gift = createActiveGift("中文礼包码")
     const { playerId, viewerId } = await createPlayer("chinese")
+    const beforePlayer = getPlayerSync(playerId)
+    const beforeItem = getPlayerItemSync(playerId, 1)
     const response = await receive(viewerId, gift.code)
     assert.equal(response.result_code, 1)
     assert.deepEqual(response.all_gift_info, [
@@ -112,6 +114,18 @@ test("receives a Chinese code once and projects all six rewards in protocol orde
         { type: 8, type_id: null, number: 700 },
         { type: 9, type_id: null, number: 900 },
     ])
+    assert.deepEqual(response.item_list, { 1: beforeItem + 3 })
+    assert.deepEqual(response.user_info, {
+        free_vmoney: beforePlayer.freeVmoney + 5000,
+        free_mana: beforePlayer.freeMana + 700,
+        exp_pool: beforePlayer.expPool + 900,
+    })
+    assert.equal(Array.isArray(response.character_list), true)
+    assert.equal(response.character_list.length, 1)
+    assert.equal(response.character_list[0].character_id, 111001)
+    assert.equal(Array.isArray(response.equipment_list), true)
+    assert.equal(response.equipment_list.length, 1)
+    assert.equal(response.equipment_list[0].equipment_id, 100001)
     assert.equal(getDb().prepare(
         "SELECT COUNT(*) AS count FROM players_gift_redemptions WHERE gift_id = ? AND player_id = ?",
     ).get(gift.id, playerId).count, 1)

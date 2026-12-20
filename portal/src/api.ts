@@ -1,0 +1,202 @@
+export class ApiError extends Error {
+    readonly status: number
+    readonly code: string
+
+    constructor(status: number, code: string, message: string) {
+        super(message)
+        this.name = "ApiError"
+        this.status = status
+        this.code = code
+    }
+}
+
+export interface PortalUser {
+    id: number
+    username: string
+}
+
+export interface PortalAccount {
+    gameAccountId: number
+    playerId: number | null
+    name: string | null
+    rankPoint: number
+    rank: number
+    leaderCharacterId: number
+    lastLoginTime: string | null
+    viewerId: number
+    activeDeviceId: number | null
+    label: string | null
+    isInActiveRoom: boolean
+}
+
+export interface PortalDevice {
+    deviceId: number
+    deviceName: string | null
+    lastSeenAt: string
+    linkedAt: string
+    currentGameAccountId: number | null
+    hasBoundUdid: boolean
+    isCurrentActiveForBoundAccount: boolean
+}
+
+export interface PortalOverview {
+    user: PortalUser
+    accounts: PortalAccount[]
+    devices: PortalDevice[]
+}
+
+export interface BindCodeChallenge {
+    challengeId: number
+    expiresInSeconds: number
+    mode: "account" | "device"
+    maskedHint: string
+}
+
+export interface BindConfirmInput {
+    challengeId: number
+    code: string
+    label?: string
+    deviceName?: string
+}
+
+export interface BindConfirmResult {
+    ok: true
+    mode: "account" | "device"
+    gameAccountId: number
+    deviceId: number | null
+}
+
+type RequestOptions = {
+    method?: "GET" | "POST"
+    body?: unknown
+}
+
+async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+    const method = options.method ?? "GET"
+    const headers: Record<string, string> = { "X-Portal-Request": "1" }
+    if (method !== "GET") headers["Content-Type"] = "application/json"
+
+    let response: Response
+    try {
+        response = await fetch(`/api/portal${path}`, {
+            method,
+            headers,
+            credentials: "same-origin",
+            body: options.body === undefined ? undefined : JSON.stringify(options.body),
+        })
+    } catch {
+        throw new ApiError(0, "NETWORK_ERROR", "网络连接失败，请稍后重试")
+    }
+
+    const text = await response.text()
+    let payload: unknown = null
+    if (text.length > 0) {
+        try {
+            payload = JSON.parse(text)
+        } catch {
+            payload = null
+        }
+    }
+
+    if (!response.ok) {
+        const record = payload !== null && typeof payload === "object"
+            ? payload as { error?: unknown; code?: unknown }
+            : {}
+        const message = typeof record.error === "string" && record.error.length > 0
+            ? record.error
+            : `请求失败（${response.status}）`
+        const code = typeof record.code === "string" && record.code.length > 0
+            ? record.code
+            : "UNKNOWN"
+        throw new ApiError(response.status, code, message)
+    }
+
+    return payload as T
+}
+
+export function describeError(error: unknown): string {
+    if (error instanceof ApiError) {
+        switch (error.code) {
+            case "ACTIVE_MULTI_ROOM":
+                return "存档正在共斗房间中，请先退出房间后再切换"
+            case "CODE_RATE_LIMITED":
+                return "验证码请求过于频繁，请稍后再试"
+            case "RATE_LIMITED":
+                return "操作过于频繁，请稍后再试"
+            case "CODE_TOO_MANY_ATTEMPTS":
+                return "验证码尝试次数过多，请重新获取"
+            case "CODE_EXPIRED":
+                return "验证码已过期，请重新获取"
+            case "CODE_INVALID":
+                return "验证码错误"
+            case "CODE_ALREADY_USED":
+                return "验证码已使用，请重新获取"
+            case "INVALID_CREDENTIALS":
+                return "用户名或密码错误"
+            case "USERNAME_TAKEN":
+                return "用户名已被使用"
+            case "UNAUTHORIZED":
+                return "登录已失效，请重新登录"
+            default:
+                return error.message
+        }
+    }
+    return error instanceof Error ? error.message : "操作失败，请稍后重试"
+}
+
+export const portalApi = {
+    register: (username: string, password: string) => request<{ user: PortalUser }>("/auth/register", {
+        method: "POST",
+        body: { username, password },
+    }),
+    login: (username: string, password: string) => request<{ user: PortalUser }>("/auth/login", {
+        method: "POST",
+        body: { username, password },
+    }),
+    logout: () => request<{ ok: true }>("/auth/logout", {
+        method: "POST",
+        body: {},
+    }),
+    overview: () => request<PortalOverview>("/overview"),
+    requestCode: (mode: "account" | "device", playerInput: string) => request<BindCodeChallenge>("/bind/request-code", {
+        method: "POST",
+        body: { mode, playerInput },
+    }),
+    confirmBind: (input: BindConfirmInput) => request<BindConfirmResult>("/bind/confirm", {
+        method: "POST",
+        body: input,
+    }),
+    switchAccount: (deviceId: number, gameAccountId: number) => request<{
+        ok: true
+        deviceId: number
+        gameAccountId: number
+        previousGameAccountId: number | null
+    }>("/devices/switch-account", {
+        method: "POST",
+        body: { deviceId, gameAccountId },
+    }),
+    renameDevice: (deviceId: number, deviceName: string) => request<{
+        ok: true
+        deviceId: number
+        deviceName: string | null
+    }>("/devices/rename", {
+        method: "POST",
+        body: { deviceId, deviceName },
+    }),
+    unbindDevice: (deviceId: number) => request<{ ok: true; clearedAccountIds: number[] }>("/devices/unbind", {
+        method: "POST",
+        body: { deviceId },
+    }),
+    renameAccountLabel: (gameAccountId: number, label: string) => request<{
+        ok: true
+        gameAccountId: number
+        label: string | null
+    }>("/accounts/rename-label", {
+        method: "POST",
+        body: { gameAccountId, label },
+    }),
+    unbindAccount: (gameAccountId: number) => request<{ ok: true }>("/accounts/unbind", {
+        method: "POST",
+        body: { gameAccountId },
+    }),
+}

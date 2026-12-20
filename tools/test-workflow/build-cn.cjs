@@ -45,6 +45,19 @@ function hasRequiredAdminBuild(projectRoot) {
     )
 }
 
+function hasRequiredPortalBuildAtPath(projectRoot, portalPath = "web/portal") {
+    try {
+        const status = fs.lstatSync(path.join(projectRoot, portalPath, "index.html"))
+        return status.isFile() && !status.isSymbolicLink()
+    } catch {
+        return false
+    }
+}
+
+function hasRequiredPortalBuild(projectRoot) {
+    return hasRequiredPortalBuildAtPath(projectRoot)
+}
+
 function removeOrphanCompiledFiles(sourceDirectory, outputDirectory) {
     if (!fs.existsSync(outputDirectory)) return []
     const removed = []
@@ -98,6 +111,8 @@ function runCnBuild(dependencies = {}) {
         ))
     const verifyAdminBuild = dependencies.verifyAdminBuild
         ?? (() => hasRequiredAdminBuildAtPath(projectRoot, adminPath))
+    const verifyPortalBuild = dependencies.verifyPortalBuild
+        ?? (() => hasRequiredPortalBuildAtPath(projectRoot))
     const spawnOptions = {
         cwd: projectRoot,
         shell: false,
@@ -150,6 +165,19 @@ function runCnBuild(dependencies = {}) {
         return 1
     }
 
+    const portalBuildStatus = run("portal", ["run", "build:portal"], npmExecutable)
+    if (portalBuildStatus !== 0) return portalBuildStatus
+    let portalReady = false
+    try {
+        portalReady = verifyPortalBuild()
+    } catch {
+        portalReady = false
+    }
+    if (!portalReady) {
+        stderr.write("CN build portal output invalid: web/portal/index.html is required\n")
+        return 1
+    }
+
     const firstCompileStatus = run("TypeScript", tscArgs)
     if (firstCompileStatus !== 0) return firstCompileStatus
     try {
@@ -185,4 +213,10 @@ if (require.main === module) {
     process.exitCode = runCnBuild()
 }
 
-module.exports = { hasRequiredAdminBuild, removeOrphanCompiledFiles, runCnBuild }
+module.exports = {
+    hasRequiredAdminBuild,
+    hasRequiredPortalBuild,
+    hasRequiredPortalBuildAtPath,
+    removeOrphanCompiledFiles,
+    runCnBuild,
+}

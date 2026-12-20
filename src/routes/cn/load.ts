@@ -9,7 +9,7 @@ import {
     updatePlayerActiveQuestCoordinatorOriginSync,
     updatePlayerActiveQuestEntryItemCountSync,
 } from "../../data/domains/quest_active"
-import { getSession } from "../../data/domains/session"
+import { getDeviceBindingSync, getSession } from "../../data/domains/session"
 import { SessionType } from "../../data/types"
 import { getPlayerPartyGroupListSync } from "../../data/domains/party"
 import { getDb } from "../../data/db"
@@ -56,6 +56,7 @@ import {
     type LoginBonusSettlement,
 } from "../../lib/login-bonus";
 import { getGameTimeContext } from "../../runtime/time/game-time";
+import { TAKEOVER_OLD_ACCESS_ERROR } from "../../lib/takeover-access";
 import { getGameCalendar } from "../../time/game-calendar-provider";
 import { getDailyChallengeCatalog } from "../../lib/quest/daily-challenge";
 import { settleScheduledResourcesSync } from "../../lib/scheduled-resource-settlement";
@@ -225,6 +226,27 @@ const routes = async (fastify: FastifyInstance, options: CnLoadRouteOptions) => 
             return reply.status(400).send({ error: "Bad Request", message: "Invalid viewer id." });
         }
         const accountId = session.accountId;
+        const rawDeviceIdValue: unknown = body.device_id;
+        const rawLoadDeviceId = typeof rawDeviceIdValue === "number"
+            ? rawDeviceIdValue
+            : typeof rawDeviceIdValue === "string" && /^\d+$/.test(rawDeviceIdValue.trim())
+                ? Number(rawDeviceIdValue.trim())
+                : null;
+        if (rawLoadDeviceId !== null
+            && Number.isSafeInteger(rawLoadDeviceId)
+            && rawLoadDeviceId > 0) {
+            const binding = getDeviceBindingSync(rawLoadDeviceId);
+            if (binding && binding.account_id !== accountId) {
+                reply.header("content-type", "application/x-msgpack");
+                return reply.status(200).send({
+                    data_headers: generateDataHeaders({
+                        viewer_id: viewerId,
+                        result_code: TAKEOVER_OLD_ACCESS_ERROR,
+                    }),
+                    data: {},
+                });
+            }
+        }
         const playerId = resolvePlayerIdSync(accountId);
         if (!playerId) {
             return reply.status(400).send({ error: "Bad Request", message: "No player found" });

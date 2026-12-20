@@ -8,6 +8,7 @@ scripts/in
 .misc
 scripts/__pycache__
 dist
+web/portal
 build
 .coredns/coredns.exe
 .mitmproxy/mitmproxy.exe

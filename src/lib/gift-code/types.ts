@@ -41,6 +41,7 @@ export type GiftReceiveResult =
         // via generateDataHeaders.
         readonly resultCode: 1
         readonly rewards: readonly GiftReward[]
+        readonly commonResponse?: import("../common-response/model").CommonResponseFragment
         readonly itemOverflow?: Readonly<{
             dispositions: readonly import("../item-overflow").PlannedItemOverflowDisposition[]
             itemList: Readonly<Record<string, number>>

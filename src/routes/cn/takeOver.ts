@@ -9,6 +9,7 @@ import { getSessionSync } from "../../data/domains/session"
 import { removeAccountFromAdminState } from "../../data/activeAccount"
 import { SessionType } from "../../data/types"
 import { markAccountOrphanedSync } from "../../lib/account-cleanup"
+import { isGameAccountWebBoundSync } from "../../data/domains/portal"
 import { getRankDegree } from "../../lib/stamina"
 import { getRequestUdid } from "../../lib/takeover-access"
 import { generateDataHeaders } from "../../utils"
@@ -146,6 +147,10 @@ function transferAccount(
         `).get(sourceAccountId) as { admin_note: string | null } | undefined
         const hasSource = sourceAccountId !== null && sourceAccountId !== target.account_id
         const sourceIsMarked = Boolean(sourceAccount?.admin_note?.trim())
+        if (isGameAccountWebBoundSync(target.account_id)
+            || (hasSource && sourceAccountId !== null && isGameAccountWebBoundSync(sourceAccountId))) {
+            throw new Error("TAKEOVER_WEB_BOUND_ACCOUNT")
+        }
 
         db.prepare(`DELETE FROM device_bindings WHERE account_id = ? OR device_id = ?`)
             .run(target.account_id, deviceId)

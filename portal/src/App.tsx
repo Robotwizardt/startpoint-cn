@@ -1,0 +1,866 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
+import {
+    ApiError,
+    describeError,
+    portalApi,
+    type BindCodeChallenge,
+    type PortalAccount,
+    type PortalDevice,
+    type PortalOverview,
+} from "./api"
+
+type Notify = (kind: "success" | "error", message: string) => void
+type BindMode = "account" | "device"
+
+interface ToastState {
+    id: number
+    kind: "success" | "error"
+    message: string
+}
+
+interface SharedCardProps {
+    notify: Notify
+    onRefresh: () => Promise<void>
+    onUnauthorized: () => void
+}
+
+function friendlyAccountName(account: PortalAccount): string {
+    return account.label || account.name || `存档 #${account.gameAccountId}`
+}
+
+export default function App() {
+    const [overview, setOverview] = useState<PortalOverview | null>(null)
+    const [checking, setChecking] = useState(true)
+    const [refreshing, setRefreshing] = useState(false)
+    const [loggingOut, setLoggingOut] = useState(false)
+    const [bindMode, setBindMode] = useState<BindMode | null>(null)
+    const [toast, setToast] = useState<ToastState | null>(null)
+    const toastCounter = useRef(0)
+
+    const notify = useCallback<Notify>((kind, message) => {
+        toastCounter.current += 1
+        setToast({ id: toastCounter.current, kind, message })
+    }, [])
+
+    useEffect(() => {
+        if (!toast) return
+        const timer = window.setTimeout(() => {
+            setToast(current => (current?.id === toast.id ? null : current))
+        }, 4500)
+        return () => window.clearTimeout(timer)
+    }, [toast])
+
+    const refresh = useCallback(async () => {
+        try {
+            const next = await portalApi.overview()
+            setOverview(next)
+        } catch (error) {
+            if (error instanceof ApiError && error.status === 401) {
+                setOverview(null)
+            } else {
+                notify("error", describeError(error))
+            }
+        } finally {
+            setChecking(false)
+        }
+    }, [notify])
+
+    useEffect(() => {
+        void refresh()
+    }, [refresh])
+
+    const handleRefresh = useCallback(async () => {
+        setRefreshing(true)
+        await refresh()
+        setRefreshing(false)
+    }, [refresh])
+
+    const handleUnauthorized = useCallback(() => {
+        setOverview(null)
+        notify("error", "登录已失效，请重新登录")
+    }, [notify])
+
+    const handleLogout = useCallback(async () => {
+        setLoggingOut(true)
+        try {
+            await portalApi.logout()
+            setOverview(null)
+            notify("success", "已退出登录")
+        } catch (error) {
+            if (error instanceof ApiError && error.status === 401) {
+                setOverview(null)
+            } else {
+                notify("error", describeError(error))
+            }
+        } finally {
+            setLoggingOut(false)
+        }
+    }, [notify])
+
+    if (checking) {
+        return <div className="boot">加载中…</div>
+    }
+
+    return (
+        <>
+            {overview === null ? (
+                <AuthPanel notify={notify} onAuthed={refresh} />
+            ) : (
+                <div className="page">
+                    <header className="topbar">
+                        <div className="brand">
+                            <span className="brand-star" aria-hidden="true">✦</span>
+                            <div>
+                                <div className="brand-title">玩家账号中心</div>
+                                <div className="brand-sub">世界弹射物语</div>
+                            </div>
+                        </div>
+                        <div className="user-actions">
+                            <span className="user-chip">@{overview.user.username}</span>
+                            <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => void handleRefresh()}
+                                disabled={refreshing}
+                            >
+                                {refreshing ? "刷新中" : "刷新"}
+                            </button>
+                            <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => void handleLogout()}
+                                disabled={loggingOut}
+                            >
+                                退出登录
+                            </button>
+                        </div>
+                    </header>
+
+                    <main className="sections">
+                        <section aria-labelledby="accounts-heading">
+                            <div className="section-head">
+                                <h2 id="accounts-heading">
+                                    游戏存档
+                                    <span className="section-count">{overview.accounts.length}</span>
+                                </h2>
+                                <button type="button" className="btn btn-sm btn-primary" onClick={() => setBindMode("account")}>
+                                    绑定存档
+                                </button>
+                            </div>
+                            {overview.accounts.length === 0 ? (
+                                <div className="empty">尚未绑定游戏存档</div>
+                            ) : (
+                                <div className="card-grid">
+                                    {overview.accounts.map(account => (
+                                        <AccountCard
+                                            key={account.gameAccountId}
+                                            account={account}
+                                            devices={overview.devices}
+                                            notify={notify}
+                                            onRefresh={refresh}
+                                            onUnauthorized={handleUnauthorized}
+                                        />
+                                    ))}
+                                </div>
+                            )}
+                        </section>
+
+                        <section aria-labelledby="devices-heading">
+                            <div className="section-head">
+                                <h2 id="devices-heading">
+                                    受信任设备
+                                    <span className="section-count">{overview.devices.length}</span>
+                                </h2>
+                                <button type="button" className="btn btn-sm btn-primary" onClick={() => setBindMode("device")}>
+                                    添加设备
+                                </button>
+                            </div>
+                            {overview.devices.length === 0 ? (
+                                <div className="empty">尚未添加受信任设备</div>
+                            ) : (
+                                <div className="card-grid">
+                                    {overview.devices.map(device => (
+                                        <DeviceCard
+                                            key={device.deviceId}
+                                            device={device}
+                                            accounts={overview.accounts}
+                                            notify={notify}
+                                            onRefresh={refresh}
+                                            onUnauthorized={handleUnauthorized}
+                                        />
+                                    ))}
+                                </div>
+                            )}
+                        </section>
+                    </main>
+                </div>
+            )}
+
+            {bindMode !== null && overview !== null && (
+                <BindModal
+                    initialMode={bindMode}
+                    notify={notify}
+                    onClose={() => setBindMode(null)}
+                    onDone={async () => {
+                        await refresh()
+                    }}
+                    onUnauthorized={() => {
+                        setBindMode(null)
+                        handleUnauthorized()
+                    }}
+                />
+            )}
+
+            {toast && (
+                <div className={`toast toast-${toast.kind}`} role={toast.kind === "error" ? "alert" : "status"}>
+                    {toast.message}
+                </div>
+            )}
+        </>
+    )
+}
+
+function AuthPanel({ onAuthed, notify }: { onAuthed: () => Promise<void>; notify: Notify }) {
+    const [tab, setTab] = useState<"login" | "register">("login")
+    const [username, setUsername] = useState("")
+    const [password, setPassword] = useState("")
+    const [error, setError] = useState<string | null>(null)
+    const [busy, setBusy] = useState(false)
+
+    const switchTab = (next: "login" | "register") => {
+        if (busy) return
+        setTab(next)
+        setError(null)
+    }
+
+    const submit = async (event: FormEvent) => {
+        event.preventDefault()
+        setError(null)
+        const normalized = username.trim()
+        if (!/^[A-Za-z0-9_-]{3,32}$/.test(normalized)) {
+            setError("用户名需为 3-32 位字母、数字、下划线或连字符")
+            return
+        }
+        if (password.length < 8 || password.length > 72) {
+            setError("密码长度需为 8-72 位")
+            return
+        }
+        setBusy(true)
+        try {
+            if (tab === "login") {
+                await portalApi.login(normalized, password)
+            } else {
+                await portalApi.register(normalized, password)
+            }
+            await onAuthed()
+            notify("success", tab === "login" ? "登录成功" : "注册成功")
+        } catch (err) {
+            setError(describeError(err))
+        } finally {
+            setBusy(false)
+        }
+    }
+
+    return (
+        <div className="auth-shell">
+            <header className="auth-brand">
+                <span className="brand-star" aria-hidden="true">✦</span>
+                <div>
+                    <h1>世界弹射物语</h1>
+                    <p>玩家账号中心</p>
+                </div>
+            </header>
+            <section className="card auth-card" aria-label="账号登录或注册">
+                <div className="tabs" role="tablist" aria-label="账号操作">
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={tab === "login"}
+                        className={`tab${tab === "login" ? " active" : ""}`}
+                        onClick={() => switchTab("login")}
+                    >
+                        登录
+                    </button>
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={tab === "register"}
+                        className={`tab${tab === "register" ? " active" : ""}`}
+                        onClick={() => switchTab("register")}
+                    >
+                        注册
+                    </button>
+                </div>
+                <form className="form" onSubmit={submit} noValidate>
+                    <label className="field">
+                        <span>用户名</span>
+                        <input
+                            value={username}
+                            onChange={event => setUsername(event.target.value)}
+                            autoComplete="username"
+                            autoCapitalize="none"
+                            spellCheck={false}
+                            placeholder="3-32 位字母、数字、_ 或 -"
+                            maxLength={32}
+                            disabled={busy}
+                        />
+                    </label>
+                    <label className="field">
+                        <span>密码</span>
+                        <input
+                            type="password"
+                            value={password}
+                            onChange={event => setPassword(event.target.value)}
+                            autoComplete={tab === "login" ? "current-password" : "new-password"}
+                            placeholder="8-72 位"
+                            maxLength={72}
+                            disabled={busy}
+                        />
+                    </label>
+                    {error && <p className="form-error" role="alert">{error}</p>}
+                    <button type="submit" className="btn btn-primary btn-block" disabled={busy}>
+                        {busy ? "请稍候…" : tab === "login" ? "登录" : "注册并登录"}
+                    </button>
+                </form>
+            </section>
+        </div>
+    )
+}
+
+function InlineRename({ value, placeholder, ariaLabel, onSave }: {
+    value: string
+    placeholder: string
+    ariaLabel: string
+    onSave: (next: string) => Promise<boolean>
+}) {
+    const [editing, setEditing] = useState(false)
+    const [draft, setDraft] = useState(value)
+    const [busy, setBusy] = useState(false)
+
+    useEffect(() => {
+        if (!editing) setDraft(value)
+    }, [value, editing])
+
+    if (!editing) {
+        return (
+            <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={() => {
+                    setDraft(value)
+                    setEditing(true)
+                }}
+            >
+                重命名
+            </button>
+        )
+    }
+
+    const submit = async (event: FormEvent) => {
+        event.preventDefault()
+        setBusy(true)
+        const saved = await onSave(draft.trim())
+        setBusy(false)
+        if (saved) setEditing(false)
+    }
+
+    return (
+        <form className="inline-edit" onSubmit={submit}>
+            <input
+                aria-label={ariaLabel}
+                value={draft}
+                onChange={event => setDraft(event.target.value)}
+                placeholder={placeholder}
+                maxLength={32}
+                autoFocus
+                disabled={busy}
+            />
+            <button type="submit" className="btn btn-sm btn-primary" disabled={busy}>
+                {busy ? "保存中" : "保存"}
+            </button>
+            <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                disabled={busy}
+                onClick={() => {
+                    setEditing(false)
+                    setDraft(value)
+                }}
+            >
+                取消
+            </button>
+        </form>
+    )
+}
+
+function AccountCard({ account, devices, notify, onRefresh, onUnauthorized }: SharedCardProps & {
+    account: PortalAccount
+    devices: PortalDevice[]
+}) {
+    const [confirming, setConfirming] = useState(false)
+    const [unbinding, setUnbinding] = useState(false)
+    const activeDevice = account.activeDeviceId !== null
+        ? devices.find(device => device.deviceId === account.activeDeviceId) ?? null
+        : null
+
+    const rename = async (next: string) => {
+        try {
+            await portalApi.renameAccountLabel(account.gameAccountId, next)
+            await onRefresh()
+            notify("success", "备注已更新")
+            return true
+        } catch (error) {
+            if (error instanceof ApiError && error.status === 401) onUnauthorized()
+            else notify("error", describeError(error))
+            return false
+        }
+    }
+
+    const unbind = async () => {
+        setUnbinding(true)
+        try {
+            await portalApi.unbindAccount(account.gameAccountId)
+            notify("success", "已解绑存档")
+            await onRefresh()
+        } catch (error) {
+            if (error instanceof ApiError && error.status === 401) onUnauthorized()
+            else notify("error", describeError(error))
+        } finally {
+            setUnbinding(false)
+        }
+    }
+
+    return (
+        <article className="card">
+            <div className="card-head">
+                <div className="card-heading">
+                    <h3 className="card-title">{friendlyAccountName(account)}</h3>
+                    <div className="badges">
+                        {account.activeDeviceId !== null ? (
+                            <span className="badge badge-success">
+                                {activeDevice?.deviceName ? `生效设备 · ${activeDevice.deviceName}` : `生效设备 #${account.activeDeviceId}`}
+                            </span>
+                        ) : (
+                            <span className="badge badge-muted">无生效设备</span>
+                        )}
+                        {account.isInActiveRoom && <span className="badge badge-warning">共斗中</span>}
+                    </div>
+                </div>
+                <InlineRename
+                    value={account.label ?? ""}
+                    placeholder="存档备注"
+                    ariaLabel="存档备注"
+                    onSave={rename}
+                />
+            </div>
+            <dl className="meta-grid">
+                <div className="meta-item"><dt>玩家名称</dt><dd>{account.name ?? "—"}</dd></div>
+                <div className="meta-item"><dt>Rank</dt><dd>{account.rank}</dd></div>
+                <div className="meta-item"><dt>viewerId</dt><dd>{account.viewerId > 0 ? account.viewerId : "—"}</dd></div>
+                <div className="meta-item"><dt>存档编号</dt><dd>#{account.gameAccountId}</dd></div>
+            </dl>
+            <div className="card-actions">
+                <button
+                    type="button"
+                    className="btn btn-sm btn-danger"
+                    onClick={() => setConfirming(true)}
+                    disabled={unbinding || confirming}
+                >
+                    解绑
+                </button>
+            </div>
+            {confirming && (
+                <div className="confirm" role="group" aria-label="确认解绑存档">
+                    <span className="confirm-text">仅解除门户关联，游戏存档仍保留在服务器。</span>
+                    <div className="confirm-actions">
+                        <button type="button" className="btn btn-sm btn-danger" onClick={() => void unbind()} disabled={unbinding}>
+                            {unbinding ? "解绑中" : "确认解绑"}
+                        </button>
+                        <button
+                            type="button"
+                            className="btn btn-sm btn-ghost"
+                            onClick={() => setConfirming(false)}
+                            disabled={unbinding}
+                        >
+                            取消
+                        </button>
+                    </div>
+                </div>
+            )}
+        </article>
+    )
+}
+
+function DeviceCard({ device, accounts, notify, onRefresh, onUnauthorized }: SharedCardProps & {
+    device: PortalDevice
+    accounts: PortalAccount[]
+}) {
+    const [selectedId, setSelectedId] = useState("")
+    const [switching, setSwitching] = useState(false)
+    const [unbinding, setUnbinding] = useState(false)
+    const [confirming, setConfirming] = useState(false)
+
+    const currentAccount = device.currentGameAccountId !== null
+        ? accounts.find(account => account.gameAccountId === device.currentGameAccountId) ?? null
+        : null
+
+    const currentAccountLabel = device.currentGameAccountId === null
+        ? "未关联存档"
+        : currentAccount
+            ? `${friendlyAccountName(currentAccount)}（#${currentAccount.gameAccountId}）`
+            : `临时存档 #${device.currentGameAccountId}`
+
+    const selectedAccount = accounts.find(account => String(account.gameAccountId) === selectedId) ?? null
+    const fallbackId = currentAccount
+        ? String(currentAccount.gameAccountId)
+        : accounts[0]
+            ? String(accounts[0].gameAccountId)
+            : ""
+    const effectiveSelectedId = selectedAccount ? selectedId : fallbackId
+    const targetAccount = accounts.find(account => String(account.gameAccountId) === effectiveSelectedId) ?? null
+    const switchDisabled = switching || unbinding || targetAccount === null
+        || targetAccount.isInActiveRoom || currentAccount?.isInActiveRoom === true
+
+    const rename = async (next: string) => {
+        try {
+            await portalApi.renameDevice(device.deviceId, next)
+            await onRefresh()
+            notify("success", "设备名称已更新")
+            return true
+        } catch (error) {
+            if (error instanceof ApiError && error.status === 401) onUnauthorized()
+            else notify("error", describeError(error))
+            return false
+        }
+    }
+
+    const switchAccount = async () => {
+        if (!targetAccount) return
+        setSwitching(true)
+        try {
+            await portalApi.switchAccount(device.deviceId, targetAccount.gameAccountId)
+            notify("success", "切换成功，请大退重开游戏客户端生效")
+            await onRefresh()
+        } catch (error) {
+            if (error instanceof ApiError && error.status === 401) onUnauthorized()
+            else notify("error", describeError(error))
+        } finally {
+            setSwitching(false)
+        }
+    }
+
+    const unbind = async () => {
+        setUnbinding(true)
+        try {
+            await portalApi.unbindDevice(device.deviceId)
+            notify("success", "已解绑设备")
+            await onRefresh()
+        } catch (error) {
+            if (error instanceof ApiError && error.status === 401) onUnauthorized()
+            else notify("error", describeError(error))
+        } finally {
+            setUnbinding(false)
+        }
+    }
+
+    return (
+        <article className="card">
+            <div className="card-head">
+                <div className="card-heading">
+                    <h3 className="card-title">{device.deviceName || `设备 #${device.deviceId}`}</h3>
+                    <div className="badges">
+                        {device.isCurrentActiveForBoundAccount ? (
+                            <span className="badge badge-success">生效中</span>
+                        ) : (
+                            <span className="badge badge-muted">未生效</span>
+                        )}
+                        {currentAccount?.isInActiveRoom && <span className="badge badge-warning">共斗中</span>}
+                    </div>
+                </div>
+                <InlineRename
+                    value={device.deviceName ?? ""}
+                    placeholder="设备名称"
+                    ariaLabel="设备名称"
+                    onSave={rename}
+                />
+            </div>
+            <dl className="meta-grid">
+                <div className="meta-item"><dt>设备编号</dt><dd>#{device.deviceId}</dd></div>
+                <div className="meta-item"><dt>当前存档</dt><dd>{currentAccountLabel}</dd></div>
+            </dl>
+            <div className="switch-row">
+                <label className="sr-only" htmlFor={`switch-account-${device.deviceId}`}>切换存档</label>
+                <select
+                    id={`switch-account-${device.deviceId}`}
+                    value={effectiveSelectedId}
+                    onChange={event => setSelectedId(event.target.value)}
+                    disabled={accounts.length === 0 || switching || unbinding}
+                >
+                    {accounts.length === 0 ? (
+                        <option value="">暂无可用存档</option>
+                    ) : (
+                        accounts.map(account => (
+                            <option key={account.gameAccountId} value={String(account.gameAccountId)}>
+                                {friendlyAccountName(account)}{account.isInActiveRoom ? "（共斗中）" : ""}
+                            </option>
+                        ))
+                    )}
+                </select>
+                <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={() => void switchAccount()}
+                    disabled={switchDisabled}
+                >
+                    {switching ? "切换中" : "切换存档"}
+                </button>
+            </div>
+            {targetAccount?.isInActiveRoom && <p className="inline-hint">目标存档正在共斗房间中</p>}
+            <div className="card-actions">
+                <button
+                    type="button"
+                    className="btn btn-sm btn-danger"
+                    onClick={() => setConfirming(true)}
+                    disabled={switching || unbinding || confirming}
+                >
+                    解绑
+                </button>
+            </div>
+            {confirming && (
+                <div className="confirm" role="group" aria-label="确认解绑设备">
+                    <span className="confirm-text">解绑后该设备不再受信任，游戏存档不受影响。</span>
+                    <div className="confirm-actions">
+                        <button type="button" className="btn btn-sm btn-danger" onClick={() => void unbind()} disabled={unbinding}>
+                            {unbinding ? "解绑中" : "确认解绑"}
+                        </button>
+                        <button
+                            type="button"
+                            className="btn btn-sm btn-ghost"
+                            onClick={() => setConfirming(false)}
+                            disabled={unbinding}
+                        >
+                            取消
+                        </button>
+                    </div>
+                </div>
+            )}
+        </article>
+    )
+}
+
+function BindModal({ initialMode, notify, onClose, onDone, onUnauthorized }: {
+    initialMode: BindMode
+    notify: Notify
+    onClose: () => void
+    onDone: () => Promise<void>
+    onUnauthorized: () => void
+}) {
+    const [mode, setMode] = useState<BindMode>(initialMode)
+    const [step, setStep] = useState<1 | 2>(1)
+    const [playerInput, setPlayerInput] = useState("")
+    const [code, setCode] = useState("")
+    const [name, setName] = useState("")
+    const [challenge, setChallenge] = useState<BindCodeChallenge | null>(null)
+    const [busy, setBusy] = useState(false)
+    const [error, setError] = useState<string | null>(null)
+
+    useEffect(() => {
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === "Escape" && !busy) onClose()
+        }
+        window.addEventListener("keydown", onKeyDown)
+        return () => window.removeEventListener("keydown", onKeyDown)
+    }, [busy, onClose])
+
+    const switchMode = (next: BindMode) => {
+        if (busy || next === mode) return
+        setMode(next)
+        setStep(1)
+        setChallenge(null)
+        setCode("")
+        setName("")
+        setError(null)
+    }
+
+    const handleFailure = (err: unknown) => {
+        if (err instanceof ApiError && err.status === 401) {
+            onUnauthorized()
+            return
+        }
+        setError(describeError(err))
+    }
+
+    const requestCode = async (event: FormEvent) => {
+        event.preventDefault()
+        setError(null)
+        const input = playerInput.trim()
+        if (!/^\d+$/.test(input)) {
+            setError("请输入 9 位好友码或游戏内玩家 ID")
+            return
+        }
+        setBusy(true)
+        try {
+            const result = await portalApi.requestCode(mode, input)
+            setChallenge(result)
+            setCode("")
+            setStep(2)
+        } catch (err) {
+            handleFailure(err)
+        } finally {
+            setBusy(false)
+        }
+    }
+
+    const confirmCode = async (event: FormEvent) => {
+        event.preventDefault()
+        setError(null)
+        if (!challenge) {
+            setStep(1)
+            return
+        }
+        const trimmedCode = code.trim()
+        if (!/^\d{6}$/.test(trimmedCode)) {
+            setError("请输入 6 位验证码")
+            return
+        }
+        setBusy(true)
+        try {
+            await portalApi.confirmBind({
+                challengeId: challenge.challengeId,
+                code: trimmedCode,
+                ...(mode === "account"
+                    ? { label: name.trim() || undefined }
+                    : { deviceName: name.trim() || undefined }),
+            })
+            notify("success", mode === "account" ? "存档绑定成功" : "新设备添加成功")
+            await onDone()
+            onClose()
+        } catch (err) {
+            handleFailure(err)
+        } finally {
+            setBusy(false)
+        }
+    }
+
+    const backToStepOne = () => {
+        if (busy) return
+        setStep(1)
+        setChallenge(null)
+        setCode("")
+        setError(null)
+    }
+
+    return (
+        <div
+            className="modal-backdrop"
+            role="presentation"
+            onMouseDown={event => {
+                if (event.target === event.currentTarget && !busy) onClose()
+            }}
+        >
+            <div className="modal" role="dialog" aria-modal="true" aria-labelledby="bind-modal-title">
+                <div className="modal-head">
+                    <h2 id="bind-modal-title" className="modal-title">
+                        {mode === "account" ? "绑定已有游戏存档" : "添加新设备"}
+                    </h2>
+                    <button
+                        type="button"
+                        className="icon-btn"
+                        aria-label="关闭"
+                        onClick={onClose}
+                        disabled={busy}
+                    >
+                        ×
+                    </button>
+                </div>
+
+                <div className="tabs mode-tabs" role="tablist" aria-label="绑定方式">
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={mode === "account"}
+                        className={`tab${mode === "account" ? " active" : ""}`}
+                        onClick={() => switchMode("account")}
+                    >
+                        绑定已有存档
+                    </button>
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={mode === "device"}
+                        className={`tab${mode === "device" ? " active" : ""}`}
+                        onClick={() => switchMode("device")}
+                    >
+                        添加新设备
+                    </button>
+                </div>
+
+                {step === 1 ? (
+                    <form className="form" onSubmit={requestCode} noValidate>
+                        <label className="field">
+                            <span>玩家 ID</span>
+                            <input
+                                value={playerInput}
+                                onChange={event => setPlayerInput(event.target.value)}
+                                placeholder="9 位好友码或游戏内玩家 ID"
+                                inputMode="numeric"
+                                autoComplete="off"
+                                maxLength={20}
+                                autoFocus
+                                disabled={busy}
+                            />
+                        </label>
+                        {error && <p className="form-error" role="alert">{error}</p>}
+                        <div className="modal-actions">
+                            <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>
+                                取消
+                            </button>
+                            <button type="submit" className="btn btn-primary" disabled={busy}>
+                                {busy ? "发送中…" : "发送验证码"}
+                            </button>
+                        </div>
+                    </form>
+                ) : (
+                    <form className="form" onSubmit={confirmCode} noValidate>
+                        <p className="bind-hint">
+                            {challenge?.maskedHint || "验证码已发送至游戏内邮箱"}
+                            {challenge ? ` · ${Math.max(1, Math.round(challenge.expiresInSeconds / 60))} 分钟内有效` : ""}
+                        </p>
+                        <label className="field">
+                            <span>验证码</span>
+                            <input
+                                value={code}
+                                onChange={event => setCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
+                                placeholder="6 位数字"
+                                inputMode="numeric"
+                                autoComplete="one-time-code"
+                                maxLength={6}
+                                autoFocus
+                                disabled={busy}
+                            />
+                        </label>
+                        <label className="field">
+                            <span>{mode === "account" ? "存档备注（可选）" : "设备名称（可选）"}</span>
+                            <input
+                                value={name}
+                                onChange={event => setName(event.target.value)}
+                                placeholder={mode === "account" ? "例如：主号" : "例如：我的手机"}
+                                maxLength={32}
+                                disabled={busy}
+                            />
+                        </label>
+                        {error && <p className="form-error" role="alert">{error}</p>}
+                        <div className="modal-actions">
+                            <button type="button" className="btn btn-ghost" onClick={backToStepOne} disabled={busy}>
+                                上一步
+                            </button>
+                            <button type="submit" className="btn btn-primary" disabled={busy}>
+                                {busy ? "验证中…" : mode === "account" ? "确认绑定" : "确认添加"}
+                            </button>
+                        </div>
+                    </form>
+                )}
+            </div>
+        </div>
+    )
+}
