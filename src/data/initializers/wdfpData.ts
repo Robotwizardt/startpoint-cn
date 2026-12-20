@@ -1393,4 +1393,77 @@ export default function init(
     ensureActiveQuestRescueFragmentEligibilityStorageSync(database)
     ensureActiveQuestNewbieRescueEligibilityStorageSync(database)
     ensureActiveQuestPartyCompositionStorageSync(database)
+
+    // 玩家门户账号系统（与 admin / 游戏存档隔离，不含 player_id / players_ 前缀）
+    database.prepare(`CREATE TABLE IF NOT EXISTS web_users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        username TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active',
+        created_at TEXT NOT NULL,
+        last_login_at TEXT
+    )`).run()
+    database.prepare(`CREATE TABLE IF NOT EXISTS web_user_sessions (
+        token_hash TEXT PRIMARY KEY,
+        web_user_id INTEGER NOT NULL,
+        created_at_ms INTEGER NOT NULL,
+        expires_at_ms INTEGER NOT NULL,
+        FOREIGN KEY (web_user_id) REFERENCES web_users (id) ON DELETE CASCADE
+    )`).run()
+    database.prepare(`CREATE INDEX IF NOT EXISTS idx_web_user_sessions_user_id
+        ON web_user_sessions (web_user_id)`).run()
+    database.prepare(`CREATE INDEX IF NOT EXISTS idx_web_user_sessions_expires_at
+        ON web_user_sessions (expires_at_ms)`).run()
+    database.prepare(`CREATE TABLE IF NOT EXISTS web_user_accounts (
+        game_account_id INTEGER PRIMARY KEY,
+        web_user_id INTEGER NOT NULL,
+        label TEXT DEFAULT NULL,
+        active_device_id INTEGER DEFAULT NULL,
+        linked_at TEXT NOT NULL,
+        FOREIGN KEY (game_account_id) REFERENCES accounts (id) ON DELETE CASCADE,
+        FOREIGN KEY (web_user_id) REFERENCES web_users (id) ON DELETE CASCADE
+    )`).run()
+    database.prepare(`CREATE INDEX IF NOT EXISTS idx_web_user_accounts_user_id
+        ON web_user_accounts (web_user_id)`).run()
+    database.prepare(`CREATE TABLE IF NOT EXISTS web_user_devices (
+        device_id INTEGER PRIMARY KEY,
+        web_user_id INTEGER NOT NULL,
+        bound_udid TEXT DEFAULT NULL,
+        device_name TEXT DEFAULT NULL,
+        last_seen_at TEXT NOT NULL,
+        linked_at TEXT NOT NULL,
+        FOREIGN KEY (web_user_id) REFERENCES web_users (id) ON DELETE CASCADE
+    )`).run()
+    database.prepare(`CREATE INDEX IF NOT EXISTS idx_web_user_devices_user_id
+        ON web_user_devices (web_user_id)`).run()
+    database.prepare(`CREATE TABLE IF NOT EXISTS web_bind_codes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        web_user_id INTEGER NOT NULL,
+        mode TEXT NOT NULL CHECK (mode IN ('account', 'device')),
+        target_game_account_id INTEGER NOT NULL,
+        target_device_id INTEGER DEFAULT NULL,
+        salt TEXT NOT NULL,
+        code_hash TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        expires_at_ms INTEGER NOT NULL,
+        consumed_at_ms INTEGER DEFAULT NULL,
+        created_at_ms INTEGER NOT NULL,
+        FOREIGN KEY (web_user_id) REFERENCES web_users (id) ON DELETE CASCADE,
+        FOREIGN KEY (target_game_account_id) REFERENCES accounts (id) ON DELETE CASCADE
+    )`).run()
+    database.prepare(`CREATE INDEX IF NOT EXISTS idx_web_bind_codes_user_created
+        ON web_bind_codes (web_user_id, created_at_ms)`).run()
+    database.prepare(`CREATE INDEX IF NOT EXISTS idx_web_bind_codes_target_created
+        ON web_bind_codes (target_game_account_id, created_at_ms)`).run()
+    database.prepare(`CREATE TABLE IF NOT EXISTS web_account_audit (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        web_user_id INTEGER,
+        game_account_id INTEGER,
+        device_id INTEGER,
+        action TEXT NOT NULL,
+        detail TEXT DEFAULT NULL,
+        created_at TEXT NOT NULL
+    )`).run()
+    database.prepare(`CREATE INDEX IF NOT EXISTS idx_web_account_audit_user_id
+        ON web_account_audit (web_user_id, id)`).run()
 }

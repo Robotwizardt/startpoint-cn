@@ -10,6 +10,10 @@ import { bumpEconomyGenerationForPlayer } from "../../lib/economy-response-cache
 import { getAccountIdentityProvider } from "../../lib/account-identity-provider";
 import { isGiftCodeEnabledSync } from "../../lib/gift-code/capability";
 import { getRealNow, getRealNowMs } from "../../runtime/time/game-time";
+import { getDb } from "../../data/db";
+import { getWebBoundAccountInfoSync, getWebUserDeviceSync, insertWebAccountAuditSync, updateWebUserAccountActiveDeviceSync, updateWebUserDeviceSeenAndUdidSync } from "../../data/domains/portal";
+import { normalizeRealUdid } from "../../lib/portal/auth";
+import { isAccountInActiveMultiRoom } from "../../lib/portal/service";
 
 interface CnSignupBody {
     device_id: number;
@@ -63,7 +67,8 @@ const routes = async (fastify: FastifyInstance) => {
         preHandler: (request, reply) => enforceRateLimit(request, reply, signupRateLimiter),
     }, async (request: FastifyRequest, reply: FastifyReply) => {
         const body = request.body as CnSignupBody;
-        const udid = request.headers["udid"] as string || "unknown";
+        const realUdid = normalizeRealUdid(request.headers["udid"]);
+        const udid = realUdid ?? "unknown";
         const shortUdid = 0;
         const deviceId = body.device_id
 
@@ -84,7 +89,59 @@ const routes = async (fastify: FastifyInstance) => {
             if (accountExists) {
                 accountId = binding.account_id
                 newAccount = false
-                updateAccountSync({ id: accountId, lastLoginTime: getRealNow() })
+                const bound = getWebBoundAccountInfoSync(accountId)
+                if (bound) {
+                    const webDevice = getWebUserDeviceSync(deviceId)
+                    if (!webDevice || webDevice.web_user_id !== bound.webUserId) {
+                        insertWebAccountAuditSync({
+                            webUserId: bound.webUserId,
+                            gameAccountId: accountId,
+                            deviceId,
+                            action: "denied_untrusted_device",
+                            detail: "device is not in web_user_devices",
+                            createdAt: getRealNow().toISOString(),
+                        })
+                        return reply.status(403).send({ error: "Untrusted device for this account" })
+                    }
+                    if (bound.activeDeviceId !== null
+                        && bound.activeDeviceId !== deviceId
+                        && isAccountInActiveMultiRoom(accountId)) {
+                        insertWebAccountAuditSync({
+                            webUserId: bound.webUserId,
+                            gameAccountId: accountId,
+                            deviceId,
+                            action: "denied_coop_active",
+                            detail: `active_device_id=${bound.activeDeviceId}`,
+                            createdAt: getRealNow().toISOString(),
+                        })
+                        return reply.status(409).send({ error: "Account is currently in an active multiplayer room" })
+                    }
+                    const nowIso = getRealNow().toISOString()
+                    getDb().transaction(() => {
+                        updateWebUserAccountActiveDeviceSync(bound.webUserId, accountId, deviceId)
+                        updateWebUserDeviceSeenAndUdidSync(bound.webUserId, deviceId, nowIso, realUdid)
+                        if (realUdid !== null) {
+                            getDb().prepare(`UPDATE accounts SET takeover_udid = ? WHERE id = ?`)
+                                .run(realUdid, accountId)
+                        }
+                        getDb().prepare(`UPDATE device_bindings SET last_seen = ? WHERE device_id = ?`)
+                            .run(nowIso, deviceId)
+                        getDb().prepare(`UPDATE accounts SET last_login_time = ? WHERE id = ?`)
+                            .run(nowIso, accountId)
+                        if (bound.activeDeviceId !== deviceId) {
+                            insertWebAccountAuditSync({
+                                webUserId: bound.webUserId,
+                                gameAccountId: accountId,
+                                deviceId,
+                                action: "auto_kick",
+                                detail: `from=${bound.activeDeviceId ?? "none"};to=${deviceId}`,
+                                createdAt: nowIso,
+                            })
+                        }
+                    })()
+                } else {
+                    updateAccountSync({ id: accountId, lastLoginTime: getRealNow() })
+                }
                 // Clean all old sessions for this account, reuse first token
                 const sessions = getAccountSessionsOfTypeSync(accountId, SessionType.VIEWER)
                 if (sessions.length > 0) {

@@ -170,6 +170,9 @@ export function runDueAccountCleanupSync(now: Date = getRealNow()): number {
           AND cleanup_due_at IS NOT NULL
           AND cleanup_due_at <= ?
           AND (admin_note IS NULL OR TRIM(admin_note) = '')
+          AND NOT EXISTS (
+              SELECT 1 FROM web_user_accounts wua WHERE wua.game_account_id = accounts.id
+          )
         ORDER BY id
     `).all(now.toISOString()) as Array<{ id: number }>
     let deleted = 0

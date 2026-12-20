@@ -30,6 +30,7 @@ import { productionGameCalendarProvider } from "./time/game-calendar-provider";
 import { registerRuntimeHealthRoute } from "./runtime/health";
 import { loadBundleMetadata } from "./runtime/bundle-metadata";
 import { registerAdminUi } from "./runtime/admin";
+import portalApiPlugin from "./routes/portal";
 import { readAdminApiToken, requireAdminApiToken } from "./runtime/admin-auth";
 import { createRateLimiter, rateLimitRule } from "./lib/rate-limit";
 import { isLoopbackOnlyListenHost } from "./runtime/network-host";
@@ -133,11 +134,15 @@ function logDeploymentPosture(listenHost: string): void {
     const adminAuth = readAdminApiToken() !== null
         ? "已启用 ADMIN_API_TOKEN（Bearer）"
         : "无鉴权——能连上端口即拥有全部管理权限（设置 ADMIN_API_TOKEN 可兜底）"
+    const portalWarning = readAdminApiToken() === null
+        ? "\n[POSTURE] 5. 警告：玩家门户 /api/portal 已启用，但管理 API 未设置 ADMIN_API_TOKEN——管理面无鉴权（玩家门户与 /api 管理面隔离，不暴露 ADMIN_API_TOKEN）"
+        : ""
     console.warn(
         "[POSTURE] 监听地址非 loopback；以下为 by-design 不安全面（私人部署契约）：\n"
         + "[POSTURE] 1. 管理 API /api/*：" + adminAuth + "\n"
         + "[POSTURE] 2. /tool/signup：身份为客户端断言的 device_id，知悉他人 device_id 可复用其会话（无环境变量级缓解——网络隔离或补全认证，见文档）\n"
         + "[POSTURE] 3. 游戏会话以 9 位 viewer_id 作为长期 bearer token\n"
+        + "[POSTURE] 4. 玩家门户 /api/portal 已启用（独立于管理 API，不接受 ADMIN_API_TOKEN）" + portalWarning + "\n"
         + "[POSTURE] 详见 starpoint-cn/docs/getting-started/deployment-posture.md",
     )
 }
@@ -357,6 +362,10 @@ fastify.register(async function adminApiScope(scope) {
     });
     scope.register(seedsWebApiPlugin, { prefix: "/api/seeds" });
 });
+
+// 玩家门户：与管理面 /api/* 同级兄弟子树，位于 adminApiScope 之外，
+// 不继承 ADMIN_API_TOKEN 门禁，也不接受/暴露 ADMIN_API_TOKEN。
+fastify.register(portalApiPlugin, { prefix: "/api/portal" });
 
 registerAdminUi(fastify, { projectRoot });
 
