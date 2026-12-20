@@ -30,6 +30,7 @@ import { productionGameCalendarProvider } from "./time/game-calendar-provider";
 import { registerRuntimeHealthRoute } from "./runtime/health";
 import { loadBundleMetadata } from "./runtime/bundle-metadata";
 import { registerAdminUi } from "./runtime/admin";
+import { registerPortalUi } from "./runtime/portal";
 import portalApiPlugin from "./routes/portal";
 import { readAdminApiToken, requireAdminApiToken } from "./runtime/admin-auth";
 import { createRateLimiter, rateLimitRule } from "./lib/rate-limit";
@@ -367,7 +368,8 @@ fastify.register(async function adminApiScope(scope) {
 // 不继承 ADMIN_API_TOKEN 门禁，也不接受/暴露 ADMIN_API_TOKEN。
 fastify.register(portalApiPlugin, { prefix: "/api/portal" });
 
-registerAdminUi(fastify, { projectRoot });
+const portalMounted = registerPortalUi(fastify, { projectRoot });
+registerAdminUi(fastify, { projectRoot, redirectRootToAdmin: !portalMounted });
 
 let runtimeHttpConfigured = false;
 function configureRuntimeHttp(config: ReturnType<typeof parseCnRuntimeConfig>): void {

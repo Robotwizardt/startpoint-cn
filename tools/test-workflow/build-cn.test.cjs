@@ -18,6 +18,7 @@ function result(status, error = undefined) {
 
 function createHarness(statuses, {
     adminReady = true,
+    portalReady = true,
     npmExecutable = "/runtime/npm",
     platform = "darwin",
 } = {}) {
@@ -36,6 +37,7 @@ function createHarness(statuses, {
             platform,
             projectRoot: "/project",
             verifyAdminBuild: () => adminReady,
+            verifyPortalBuild: () => portalReady,
             removeBuildInfo: filePath => removed.push(filePath),
             spawnSync: (executable, args, options) => {
                 calls.push({ args, executable, options })
@@ -78,10 +80,19 @@ const adminCall = {
         stdio: "inherit",
     },
 }
+const portalCall = {
+    args: ["run", "build:portal"],
+    executable: "/runtime/npm",
+    options: {
+        cwd: "/project",
+        shell: false,
+        stdio: "inherit",
+    },
+}
 
-function expectedAdminCall({ executable = "/runtime/npm", shell = false } = {}) {
+function expectedNpmCall(script, { executable = "/runtime/npm", shell = false } = {}) {
     return {
-        args: ["run", "build:admin"],
+        args: ["run", script],
         executable,
         options: {
             cwd: "/project",
@@ -91,28 +102,28 @@ function expectedAdminCall({ executable = "/runtime/npm", shell = false } = {}) 
     }
 }
 
-test("正常构建先完成 admin，再运行一次 tsc 和 verifier", () => {
+test("正常构建依次完成 admin、portal，再运行一次 tsc 和 verifier", () => {
     const { runCnBuild } = loadOrchestrator()
-    const harness = createHarness([0, 0, 0])
+    const harness = createHarness([0, 0, 0, 0])
 
     assert.equal(runCnBuild(harness.dependencies), 0)
-    assert.deepEqual(harness.calls, [adminCall, tscCall, verifierCall])
+    assert.deepEqual(harness.calls, [adminCall, portalCall, tscCall, verifierCall])
     assert.deepEqual(harness.cleaned, ["cleaned"])
     assert.deepEqual(harness.removed, [])
 })
 
 test("首次 verifier 失败时仅删除独立 build info 并完整重跑", () => {
     const { runCnBuild } = loadOrchestrator()
-    const harness = createHarness([0, 0, 1, 0, 0])
+    const harness = createHarness([0, 0, 0, 1, 0, 0])
 
     assert.equal(runCnBuild(harness.dependencies), 0)
-    assert.deepEqual(harness.calls, [adminCall, tscCall, verifierCall, tscCall, verifierCall])
+    assert.deepEqual(harness.calls, [adminCall, portalCall, tscCall, verifierCall, tscCall, verifierCall])
     assert.deepEqual(harness.cleaned, ["cleaned", "cleaned"])
     assert.deepEqual(harness.removed, ["/project/out/.tsbuildinfo-cn"])
     assert.doesNotMatch(harness.stderr.join(""), /\/project/)
 })
 
-test("admin 构建失败时不运行 tsc、verifier 或恢复轮次", () => {
+test("admin 构建失败时不运行 portal、tsc、verifier 或恢复轮次", () => {
     const { runCnBuild } = loadOrchestrator()
     const harness = createHarness([2])
 
@@ -121,17 +132,27 @@ test("admin 构建失败时不运行 tsc、verifier 或恢复轮次", () => {
     assert.deepEqual(harness.removed, [])
 })
 
+test("portal 构建失败时不运行 tsc、verifier 或恢复轮次", () => {
+    const { runCnBuild } = loadOrchestrator()
+    const harness = createHarness([0, 3])
+
+    assert.equal(runCnBuild(harness.dependencies), 3)
+    assert.deepEqual(harness.calls, [adminCall, portalCall])
+    assert.deepEqual(harness.removed, [])
+})
+
 test("Windows 通过 shell 启动 npm.cmd，但 TypeScript 和 verifier 仍保持 shell:false", () => {
     const { runCnBuild } = loadOrchestrator()
-    const harness = createHarness([0, 0, 0], {
+    const harness = createHarness([0, 0, 0, 0], {
         npmExecutable: "npm.cmd",
         platform: "win32",
     })
 
     assert.equal(runCnBuild(harness.dependencies), 0)
-    assert.deepEqual(harness.calls[0], expectedAdminCall({ executable: "npm.cmd", shell: true }))
-    assert.equal(harness.calls[1].options.shell, false)
+    assert.deepEqual(harness.calls[0], expectedNpmCall("build:admin", { executable: "npm.cmd", shell: true }))
+    assert.deepEqual(harness.calls[1], expectedNpmCall("build:portal", { executable: "npm.cmd", shell: true }))
     assert.equal(harness.calls[2].options.shell, false)
+    assert.equal(harness.calls[3].options.shell, false)
 })
 
 test("spawnSync 启动错误会输出具体原因而不是静默返回 1", () => {
@@ -166,21 +187,30 @@ test("admin 构建未生成 index.html 时整体失败", () => {
     assert.match(harness.stderr.join(""), /admin/i)
 })
 
+test("portal 构建未生成 index.html 时整体失败", () => {
+    const { runCnBuild } = loadOrchestrator()
+    const harness = createHarness([0, 0], { portalReady: false })
+
+    assert.notEqual(runCnBuild(harness.dependencies), 0)
+    assert.deepEqual(harness.calls, [adminCall, portalCall])
+    assert.match(harness.stderr.join(""), /portal/i)
+})
+
 test("首次 tsc 失败时不运行 verifier 或恢复轮次", () => {
     const { runCnBuild } = loadOrchestrator()
-    const harness = createHarness([0, 2])
+    const harness = createHarness([0, 0, 2])
 
     assert.equal(runCnBuild(harness.dependencies), 2)
-    assert.deepEqual(harness.calls, [adminCall, tscCall])
+    assert.deepEqual(harness.calls, [adminCall, portalCall, tscCall])
     assert.deepEqual(harness.removed, [])
 })
 
 test("恢复后的 verifier 仍失败时返回非零", () => {
     const { runCnBuild } = loadOrchestrator()
-    const harness = createHarness([0, 0, 1, 0, 1])
+    const harness = createHarness([0, 0, 0, 1, 0, 1])
 
     assert.notEqual(runCnBuild(harness.dependencies), 0)
-    assert.deepEqual(harness.calls, [adminCall, tscCall, verifierCall, tscCall, verifierCall])
+    assert.deepEqual(harness.calls, [adminCall, portalCall, tscCall, verifierCall, tscCall, verifierCall])
     assert.deepEqual(harness.removed, ["/project/out/.tsbuildinfo-cn"])
 })
 
@@ -190,13 +220,15 @@ test("默认项目根路径由 orchestrator 位置决定", () => {
 
     assert.equal(runCnBuild({
         verifyAdminBuild: () => true,
+        verifyPortalBuild: () => true,
         spawnSync: (executable, args, options) => {
             calls.push({ args, executable, options })
             return result(0)
         },
     }), 0)
     assert.equal(calls[0].options.cwd, projectRoot)
-    assert.equal(calls[1].executable, process.execPath)
+    assert.equal(calls[1].args.join(" "), "run build:portal")
+    assert.equal(calls[2].executable, process.execPath)
 })
 
 test("删除没有对应 TypeScript 源文件的过期编译输出及其 sidecar", t => {
