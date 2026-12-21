@@ -773,3 +773,103 @@ test("player-owned table discovery and V2 save export exclude all web_* tables",
         }
     }
 })
+
+test("self-service delete bound account enforces password, ownership, co-op guard, cascades, and allows fresh signup", async () => {
+    const owner = await registerPortal("delowner", "Passw0rd!")
+    const other = await registerPortal("delother", "Passw0rd!")
+    const owned = createAccount("del-owned")
+    const ownedViewerId = 910000081
+    createViewer(owned.account.id, ownedViewerId)
+    insertDeviceBindingSync(881001, owned.account.id)
+    getDb().prepare("UPDATE accounts SET takeover_udid = ? WHERE id = ?").run("del-udid-1", owned.account.id)
+
+    const unbound = createAccount("del-unbound")
+    const unboundViewerId = 910000082
+    createViewer(unbound.account.id, unboundViewerId)
+    insertDeviceBindingSync(881002, unbound.account.id)
+
+    const bind = await requestBindCode(owner.cookie, String(ownedViewerId), "account")
+    assert.equal(bind.response.statusCode, 200, bind.response.payload)
+    const code = codeFromMail(latestBindMail(owned.player.id))
+    const confirmed = await confirmBindCode(owner.cookie, bind.body.challengeId, code, { label: "待删存档" })
+    assert.equal(confirmed.statusCode, 200, confirmed.payload)
+
+    // Wrong password rejected
+    const badPw = await portalRequest("POST", "/api/portal/accounts/delete", {
+        gameAccountId: owned.account.id,
+        password: "WrongPassword1!",
+    }, owner.cookie)
+    assert.equal(badPw.statusCode, 401, badPw.payload)
+    assert.ok(getAccountSync(owned.account.id))
+
+    // Another web user cannot delete owner's account
+    const forbidden = await portalRequest("POST", "/api/portal/accounts/delete", {
+        gameAccountId: owned.account.id,
+        password: "Passw0rd!",
+    }, other.cookie)
+    assert.equal(forbidden.statusCode, 403, forbidden.payload)
+    assert.ok(getAccountSync(owned.account.id))
+
+    // Unbound account cannot be deleted from portal
+    const unboundRes = await portalRequest("POST", "/api/portal/accounts/delete", {
+        gameAccountId: unbound.account.id,
+        password: "Passw0rd!",
+    }, owner.cookie)
+    assert.equal(unboundRes.statusCode, 404, unboundRes.payload)
+    assert.ok(getAccountSync(unbound.account.id))
+
+    // Active co-op room blocks deletion with 409
+    const room = createRoom(1, 1001001, owned.player.id, ownedViewerId, 1, 0, 101)
+    addRoomMember(room.room_number, { nodeSessionId: "embedded", viewerId: ownedViewerId })
+    try {
+        const roomBlocked = await portalRequest("POST", "/api/portal/accounts/delete", {
+            gameAccountId: owned.account.id,
+            password: "Passw0rd!",
+        }, owner.cookie)
+        assert.equal(roomBlocked.statusCode, 409, roomBlocked.payload)
+        assert.equal(responseJson(roomBlocked).code, "ACTIVE_MULTI_ROOM")
+        assert.ok(getAccountSync(owned.account.id))
+    } finally {
+        disbandRoom(room.room_number)
+    }
+
+    // Valid deletion cascades account/player/session/device_bindings, keeps web_user_devices, writes audits
+    const deleted = await portalRequest("POST", "/api/portal/accounts/delete", {
+        gameAccountId: owned.account.id,
+        password: "Passw0rd!",
+    }, owner.cookie)
+    assert.equal(deleted.statusCode, 200, deleted.payload)
+    const deletedJson = responseJson(deleted)
+    assert.equal(deletedJson.ok, true)
+    assert.equal(deletedJson.deletedGameAccountId, owned.account.id)
+    assert.deepEqual(deletedJson.deletedPlayerIds, [owned.player.id])
+
+    assert.equal(getAccountSync(owned.account.id), null)
+    assert.equal(getPlayerSync(owned.player.id), null)
+    assert.equal(getDeviceBindingSync(881001), null)
+    assert.equal(getWebUserAccountByGameAccountIdSync(owned.account.id), null)
+    assert.ok(getWebUserDeviceSync(881001), "trusted device record must remain after save deletion")
+
+    const cleanupAudit = getDb().prepare(
+        "SELECT reason, player_count FROM account_cleanup_audit WHERE account_id = ? ORDER BY id DESC LIMIT 1",
+    ).get(owned.account.id)
+    assert.equal(cleanupAudit.reason, "portal_self_delete")
+    assert.equal(cleanupAudit.player_count, 1)
+    const webAudit = getDb().prepare(
+        "SELECT action FROM web_account_audit WHERE web_user_id = ? AND game_account_id = ? AND action = 'delete_account'",
+    ).get(owner.user.id, owned.account.id)
+    assert.ok(webAudit)
+
+    // Reopening the game on the same device creates a brand-new fresh account/save
+    const res = await app.inject({
+        method: "POST",
+        url: "/api/index.php/tool/signup",
+        headers: { udid: "del-udid-1" },
+        payload: { device_id: 881001, channelNo: "1" },
+    })
+    assert.equal(res.statusCode, 200, res.payload)
+    const newBinding = getDeviceBindingSync(881001)
+    assert.ok(newBinding)
+    assert.notEqual(newBinding.account_id, owned.account.id)
+    assert.equal(getWebUserAccountByGameAccountIdSync(newBinding.account_id), null)
+})

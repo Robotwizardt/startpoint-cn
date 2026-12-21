@@ -133,6 +133,8 @@ export function describeError(error: unknown): string {
                 return "验证码已使用，请重新获取"
             case "INVALID_CREDENTIALS":
                 return "用户名或密码错误"
+            case "INVALID_PASSWORD":
+                return "请输入当前门户登录密码"
             case "USERNAME_TAKEN":
                 return "用户名已被使用"
             case "UNAUTHORIZED":
@@ -198,5 +200,13 @@ export const portalApi = {
     unbindAccount: (gameAccountId: number) => request<{ ok: true }>("/accounts/unbind", {
         method: "POST",
         body: { gameAccountId },
+    }),
+    deleteAccount: (gameAccountId: number, password: string) => request<{
+        ok: true
+        deletedGameAccountId: number
+        deletedPlayerIds: number[]
+    }>("/accounts/delete", {
+        method: "POST",
+        body: { gameAccountId, password },
     }),
 }

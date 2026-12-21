@@ -26,6 +26,7 @@ import {
 import {
     PortalError,
     confirmBindCode,
+    deleteBoundGameAccount,
     renameAccountLabel,
     renameDevice,
     requestBindCode,
@@ -266,6 +267,19 @@ const portalApiPlugin = async (fastify: FastifyInstance) => {
             gameAccountId,
         })
         return reply.status(200).send({ ok: true })
+    })
+
+    fastify.post("/accounts/delete", { preHandler: rateLimitPreHandler(authLimiter) }, async (request, reply) => {
+        const portalUser = requirePortalUser(request, reply)
+        if (!portalUser) return
+        const body = bodyOf(request)
+        const gameAccountId = requirePositiveInt(body.gameAccountId, "INVALID_ACCOUNT", "无效的存档编号")
+        const result = deleteBoundGameAccount({
+            webUserId: portalUser.webUserId,
+            gameAccountId,
+            password: body.password,
+        })
+        return reply.status(200).send({ ok: true, ...result })
     })
 }
 

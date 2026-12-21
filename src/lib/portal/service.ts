@@ -1,6 +1,7 @@
 import crypto from "node:crypto"
+import bcrypt from "bcryptjs"
 import { getDb } from "../../data/db"
-import { getAccountSync } from "../../data/domains/account"
+import { getAccountPlayersSync, getAccountSync } from "../../data/domains/account"
 import { MailType, insertMailSync } from "../../data/domains/mail"
 import { getViewerIdSync } from "../../data/domains/session"
 import {
@@ -9,6 +10,7 @@ import {
     deleteActiveWebBindCodesForUserAndTargetSync,
     getWebBindCodeByIdSync,
     getWebUserAccountByGameAccountIdSync,
+    getWebUserByIdSync,
     getWebUserDeviceSync,
     incrementWebBindCodeAttemptsSync,
     insertWebAccountAuditSync,
@@ -23,7 +25,7 @@ import {
     upsertWebUserDeviceSync,
     type WebBindCodeRow,
 } from "../../data/domains/portal"
-import { resolvePlayerIdSync } from "../../data/activeAccount"
+import { removeAccountFromAdminState, resolvePlayerIdSync } from "../../data/activeAccount"
 import { clientSerializeDate } from "../../data/utils/date"
 import { bumpEconomyGenerationForPlayer } from "../economy-response-cache"
 import { getRealNowMs, type GameTimeContext, getGameTimeContext } from "../../runtime/time/game-time"
@@ -623,4 +625,77 @@ export function unbindGameAccount(input: {
             createdAt: nowIso,
         })
     })()
+}
+
+export function deleteBoundGameAccount(input: {
+    webUserId: number
+    gameAccountId: number
+    password: unknown
+    nowRealDate?: Date
+}): { deletedGameAccountId: number; deletedPlayerIds: number[] } {
+    const nowRealDate = input.nowRealDate ?? new Date()
+    if (!Number.isSafeInteger(input.gameAccountId) || input.gameAccountId <= 0) {
+        throw new PortalError(400, "INVALID_ACCOUNT", "无效的存档编号")
+    }
+    const password = typeof input.password === "string" ? input.password : ""
+    if (password.length === 0) {
+        throw new PortalError(400, "INVALID_PASSWORD", "请输入当前门户登录密码")
+    }
+    const user = getWebUserByIdSync(input.webUserId)
+    if (!user || user.status !== "active") {
+        throw new PortalError(401, "UNAUTHORIZED", "登录已失效，请重新登录")
+    }
+    if (!bcrypt.compareSync(password, user.password_hash)) {
+        throw new PortalError(401, "INVALID_CREDENTIALS", "门户登录密码错误")
+    }
+
+    const bound = getWebUserAccountByGameAccountIdSync(input.gameAccountId)
+    if (!bound) throw new PortalError(404, "ACCOUNT_NOT_FOUND", "存档未绑定到当前门户用户")
+    if (bound.web_user_id !== input.webUserId) {
+        throw new PortalError(403, "ACCOUNT_FORBIDDEN", "无权删除该存档")
+    }
+    if (isAccountInActiveMultiRoom(input.gameAccountId)) {
+        throw new PortalError(409, "ACTIVE_MULTI_ROOM", "该存档正在共斗房间中，请先退出房间后再删除")
+    }
+
+    const db = getDb()
+    const nowIso = nowRealDate.toISOString()
+    const deletedPlayerIds = db.transaction(() => {
+        const currentBound = getWebUserAccountByGameAccountIdSync(input.gameAccountId)
+        if (!currentBound || currentBound.web_user_id !== input.webUserId) {
+            throw new PortalError(404, "ACCOUNT_NOT_FOUND", "存档未绑定到当前门户用户")
+        }
+        const account = db.prepare(`SELECT id, cleanup_policy FROM accounts WHERE id = ?`)
+            .get(input.gameAccountId) as { id: number; cleanup_policy: string } | undefined
+        if (!account) {
+            throw new PortalError(404, "ACCOUNT_NOT_FOUND", "未找到对应的游戏存档")
+        }
+        const playerIds = getAccountPlayersSync(input.gameAccountId)
+        db.prepare(`
+            INSERT INTO account_cleanup_audit (
+                account_id, reason, cleanup_policy, player_count, deleted_at
+            ) VALUES (?, ?, ?, ?, ?)
+        `).run(input.gameAccountId, "portal_self_delete", account.cleanup_policy, playerIds.length, nowIso)
+        insertWebAccountAuditSync({
+            webUserId: input.webUserId,
+            gameAccountId: input.gameAccountId,
+            deviceId: currentBound.active_device_id,
+            action: "delete_account",
+            detail: `players=${playerIds.length}`,
+            createdAt: nowIso,
+        })
+        // ON DELETE CASCADE cleans players, players_*, sessions, device_bindings,
+        // web_user_accounts and web_bind_codes while keeping web_user_devices intact.
+        db.prepare(`DELETE FROM accounts WHERE id = ?`).run(input.gameAccountId)
+        return playerIds
+    })()
+
+    removeAccountFromAdminState(input.gameAccountId, deletedPlayerIds)
+    for (const playerId of deletedPlayerIds) {
+        bumpEconomyGenerationForPlayer(playerId)
+    }
+    return {
+        deletedGameAccountId: input.gameAccountId,
+        deletedPlayerIds,
+    }
 }

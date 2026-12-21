@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
+import logoUrl from "./assets/logo.png"
 import {
     ApiError,
     describeError,
@@ -11,6 +12,39 @@ import {
 
 type Notify = (kind: "success" | "error", message: string) => void
 type BindMode = "account" | "device"
+type ThemeMode = "light" | "dark"
+
+const THEME_STORAGE_KEY = "starpoint-portal-theme"
+
+function resolveInitialTheme(): ThemeMode {
+    try {
+        const saved = localStorage.getItem(THEME_STORAGE_KEY)
+        if (saved === "light" || saved === "dark") return saved
+    } catch { /* ignore storage errors */ }
+    return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light"
+}
+
+function BrandMark({ subtitle }: { subtitle: string }) {
+    return (
+        <div className="portal-brand">
+            <span className="portal-brand-mark">
+                <img src={logoUrl} alt="Starpoint CN" />
+            </span>
+            <span className="portal-brand-copy">
+                <span className="portal-brand-title">Starpoint CN</span>
+                <span className="portal-brand-subtitle">{subtitle}</span>
+            </span>
+        </div>
+    )
+}
+
+function ThemeToggle({ mode, onToggle }: { mode: ThemeMode; onToggle: () => void }) {
+    return (
+        <button type="button" className="portal-theme-toggle" onClick={onToggle}>
+            {mode === "light" ? "◐ 黑夜" : "◐ 白昼"}
+        </button>
+    )
+}
 
 interface ToastState {
     id: number
@@ -30,12 +64,25 @@ function friendlyAccountName(account: PortalAccount): string {
 
 export default function App() {
     const [overview, setOverview] = useState<PortalOverview | null>(null)
+    const [themeMode, setThemeMode] = useState<ThemeMode>(resolveInitialTheme)
     const [checking, setChecking] = useState(true)
     const [refreshing, setRefreshing] = useState(false)
     const [loggingOut, setLoggingOut] = useState(false)
     const [bindMode, setBindMode] = useState<BindMode | null>(null)
+    const [deletingAccount, setDeletingAccount] = useState<PortalAccount | null>(null)
     const [toast, setToast] = useState<ToastState | null>(null)
     const toastCounter = useRef(0)
+
+    useEffect(() => {
+        document.documentElement.dataset.theme = themeMode
+        try { localStorage.setItem(THEME_STORAGE_KEY, themeMode) } catch { /* ignore */ }
+        const themeMeta = document.querySelector('meta[name="theme-color"]')
+        if (themeMeta) themeMeta.setAttribute("content", themeMode === "dark" ? "#0D1117" : "#F5F6F9")
+    }, [themeMode])
+
+    const toggleTheme = useCallback(() => {
+        setThemeMode(current => (current === "light" ? "dark" : "light"))
+    }, [])
 
     const notify = useCallback<Notify>((kind, message) => {
         toastCounter.current += 1
@@ -104,18 +151,17 @@ export default function App() {
     return (
         <>
             {overview === null ? (
-                <AuthPanel notify={notify} onAuthed={refresh} />
+                <AuthPanel
+                    notify={notify}
+                    onAuthed={refresh}
+                    themeMode={themeMode}
+                    onToggleTheme={toggleTheme}
+                />
             ) : (
-                <div className="page">
-                    <header className="topbar">
-                        <div className="brand">
-                            <span className="brand-star" aria-hidden="true">✦</span>
-                            <div>
-                                <div className="brand-title">玩家账号中心</div>
-                                <div className="brand-sub">世界弹射物语</div>
-                            </div>
-                        </div>
-                        <div className="user-actions">
+                <div>
+                    <header className="portal-topbar">
+                        <BrandMark subtitle="玩家账号中心" />
+                        <div className="topbar-actions">
                             <span className="user-chip">@{overview.user.username}</span>
                             <button
                                 type="button"
@@ -125,6 +171,7 @@ export default function App() {
                             >
                                 {refreshing ? "刷新中" : "刷新"}
                             </button>
+                            <ThemeToggle mode={themeMode} onToggle={toggleTheme} />
                             <button
                                 type="button"
                                 className="btn btn-sm"
@@ -136,62 +183,72 @@ export default function App() {
                         </div>
                     </header>
 
-                    <main className="sections">
-                        <section aria-labelledby="accounts-heading">
-                            <div className="section-head">
-                                <h2 id="accounts-heading">
-                                    游戏存档
-                                    <span className="section-count">{overview.accounts.length}</span>
-                                </h2>
-                                <button type="button" className="btn btn-sm btn-primary" onClick={() => setBindMode("account")}>
-                                    绑定存档
-                                </button>
+                    <main className="page-content">
+                        <div className="page-header">
+                            <div>
+                                <span className="page-eyebrow">PLAYER PORTAL</span>
+                                <h1 className="page-title">存档与设备</h1>
                             </div>
-                            {overview.accounts.length === 0 ? (
-                                <div className="empty">尚未绑定游戏存档</div>
-                            ) : (
-                                <div className="card-grid">
-                                    {overview.accounts.map(account => (
-                                        <AccountCard
-                                            key={account.gameAccountId}
-                                            account={account}
-                                            devices={overview.devices}
-                                            notify={notify}
-                                            onRefresh={refresh}
-                                            onUnauthorized={handleUnauthorized}
-                                        />
-                                    ))}
-                                </div>
-                            )}
-                        </section>
+                        </div>
 
-                        <section aria-labelledby="devices-heading">
-                            <div className="section-head">
-                                <h2 id="devices-heading">
-                                    受信任设备
-                                    <span className="section-count">{overview.devices.length}</span>
-                                </h2>
-                                <button type="button" className="btn btn-sm btn-primary" onClick={() => setBindMode("device")}>
-                                    添加设备
-                                </button>
-                            </div>
-                            {overview.devices.length === 0 ? (
-                                <div className="empty">尚未添加受信任设备</div>
-                            ) : (
-                                <div className="card-grid">
-                                    {overview.devices.map(device => (
-                                        <DeviceCard
-                                            key={device.deviceId}
-                                            device={device}
-                                            accounts={overview.accounts}
-                                            notify={notify}
-                                            onRefresh={refresh}
-                                            onUnauthorized={handleUnauthorized}
-                                        />
-                                    ))}
+                        <div className="sections">
+                            <section aria-labelledby="accounts-heading">
+                                <div className="section-head">
+                                    <h2 id="accounts-heading" className="section-title">
+                                        游戏存档
+                                        <span className="section-count">{overview.accounts.length}</span>
+                                    </h2>
+                                    <button type="button" className="btn btn-sm btn-primary" onClick={() => setBindMode("account")}>
+                                        绑定存档
+                                    </button>
                                 </div>
-                            )}
-                        </section>
+                                {overview.accounts.length === 0 ? (
+                                    <div className="empty">尚未绑定游戏存档</div>
+                                ) : (
+                                    <div className="card-grid">
+                                        {overview.accounts.map(account => (
+                                            <AccountCard
+                                                key={account.gameAccountId}
+                                                account={account}
+                                                devices={overview.devices}
+                                                notify={notify}
+                                                onRefresh={refresh}
+                                                onUnauthorized={handleUnauthorized}
+                                                onRequestDelete={setDeletingAccount}
+                                            />
+                                        ))}
+                                    </div>
+                                )}
+                            </section>
+
+                            <section aria-labelledby="devices-heading">
+                                <div className="section-head">
+                                    <h2 id="devices-heading" className="section-title">
+                                        受信任设备
+                                        <span className="section-count">{overview.devices.length}</span>
+                                    </h2>
+                                    <button type="button" className="btn btn-sm btn-primary" onClick={() => setBindMode("device")}>
+                                        添加设备
+                                    </button>
+                                </div>
+                                {overview.devices.length === 0 ? (
+                                    <div className="empty">尚未添加受信任设备</div>
+                                ) : (
+                                    <div className="card-grid">
+                                        {overview.devices.map(device => (
+                                            <DeviceCard
+                                                key={device.deviceId}
+                                                device={device}
+                                                accounts={overview.accounts}
+                                                notify={notify}
+                                                onRefresh={refresh}
+                                                onUnauthorized={handleUnauthorized}
+                                            />
+                                        ))}
+                                    </div>
+                                )}
+                            </section>
+                        </div>
                     </main>
                 </div>
             )}
@@ -211,6 +268,22 @@ export default function App() {
                 />
             )}
 
+            {deletingAccount !== null && overview !== null && (
+                <DeleteAccountModal
+                    account={deletingAccount}
+                    notify={notify}
+                    onClose={() => setDeletingAccount(null)}
+                    onDeleted={async () => {
+                        setDeletingAccount(null)
+                        await refresh()
+                    }}
+                    onUnauthorized={() => {
+                        setDeletingAccount(null)
+                        handleUnauthorized()
+                    }}
+                />
+            )}
+
             {toast && (
                 <div className={`toast toast-${toast.kind}`} role={toast.kind === "error" ? "alert" : "status"}>
                     {toast.message}
@@ -220,7 +293,12 @@ export default function App() {
     )
 }
 
-function AuthPanel({ onAuthed, notify }: { onAuthed: () => Promise<void>; notify: Notify }) {
+function AuthPanel({ onAuthed, notify, themeMode, onToggleTheme }: {
+    onAuthed: () => Promise<void>
+    notify: Notify
+    themeMode: ThemeMode
+    onToggleTheme: () => void
+}) {
     const [tab, setTab] = useState<"login" | "register">("login")
     const [username, setUsername] = useState("")
     const [password, setPassword] = useState("")
@@ -263,13 +341,10 @@ function AuthPanel({ onAuthed, notify }: { onAuthed: () => Promise<void>; notify
 
     return (
         <div className="auth-shell">
-            <header className="auth-brand">
-                <span className="brand-star" aria-hidden="true">✦</span>
-                <div>
-                    <h1>世界弹射物语</h1>
-                    <p>玩家账号中心</p>
-                </div>
-            </header>
+            <div className="auth-theme-corner">
+                <ThemeToggle mode={themeMode} onToggle={onToggleTheme} />
+            </div>
+            <BrandMark subtitle="World Flipper · 玩家账号中心" />
             <section className="card auth-card" aria-label="账号登录或注册">
                 <div className="tabs" role="tablist" aria-label="账号操作">
                     <button
@@ -393,9 +468,10 @@ function InlineRename({ value, placeholder, ariaLabel, onSave }: {
     )
 }
 
-function AccountCard({ account, devices, notify, onRefresh, onUnauthorized }: SharedCardProps & {
+function AccountCard({ account, devices, notify, onRefresh, onUnauthorized, onRequestDelete }: SharedCardProps & {
     account: PortalAccount
     devices: PortalDevice[]
+    onRequestDelete: (account: PortalAccount) => void
 }) {
     const [confirming, setConfirming] = useState(false)
     const [unbinding, setUnbinding] = useState(false)
@@ -431,7 +507,7 @@ function AccountCard({ account, devices, notify, onRefresh, onUnauthorized }: Sh
     }
 
     return (
-        <article className="card">
+        <article className="card card-accent">
             <div className="card-head">
                 <div className="card-heading">
                     <h3 className="card-title">{friendlyAccountName(account)}</h3>
@@ -462,11 +538,20 @@ function AccountCard({ account, devices, notify, onRefresh, onUnauthorized }: Sh
             <div className="card-actions">
                 <button
                     type="button"
-                    className="btn btn-sm btn-danger"
+                    className="btn btn-sm"
                     onClick={() => setConfirming(true)}
                     disabled={unbinding || confirming}
                 >
                     解绑
+                </button>
+                <button
+                    type="button"
+                    className="btn btn-sm btn-danger"
+                    onClick={() => onRequestDelete(account)}
+                    disabled={unbinding || confirming || account.isInActiveRoom}
+                    title={account.isInActiveRoom ? "共斗房间中不可删除" : undefined}
+                >
+                    删除存档
                 </button>
             </div>
             {confirming && (
@@ -860,6 +945,103 @@ function BindModal({ initialMode, notify, onClose, onDone, onUnauthorized }: {
                         </div>
                     </form>
                 )}
+            </div>
+        </div>
+    )
+}
+
+function DeleteAccountModal({ account, notify, onClose, onDeleted, onUnauthorized }: {
+    account: PortalAccount
+    notify: Notify
+    onClose: () => void
+    onDeleted: () => Promise<void>
+    onUnauthorized: () => void
+}) {
+    const [password, setPassword] = useState("")
+    const [busy, setBusy] = useState(false)
+    const [error, setError] = useState<string | null>(null)
+
+    useEffect(() => {
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === "Escape" && !busy) onClose()
+        }
+        window.addEventListener("keydown", onKeyDown)
+        return () => window.removeEventListener("keydown", onKeyDown)
+    }, [busy, onClose])
+
+    const submit = async (event: FormEvent) => {
+        event.preventDefault()
+        setError(null)
+        if (!password) {
+            setError("请输入当前门户登录密码")
+            return
+        }
+        setBusy(true)
+        try {
+            await portalApi.deleteAccount(account.gameAccountId, password)
+            notify("success", "存档已删除，大退重开游戏客户端即可创建全新存档")
+            await onDeleted()
+        } catch (err) {
+            if (err instanceof ApiError && err.status === 401 && err.code === "UNAUTHORIZED") {
+                onUnauthorized()
+                return
+            }
+            setError(describeError(err))
+        } finally {
+            setBusy(false)
+        }
+    }
+
+    return (
+        <div
+            className="modal-backdrop"
+            role="presentation"
+            onMouseDown={event => {
+                if (event.target === event.currentTarget && !busy) onClose()
+            }}
+        >
+            <div className="modal modal-danger" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
+                <div className="modal-head">
+                    <h2 id="delete-modal-title" className="modal-title">
+                        删除存档：{friendlyAccountName(account)}（#{account.gameAccountId}）
+                    </h2>
+                    <button
+                        type="button"
+                        className="icon-btn"
+                        aria-label="关闭"
+                        onClick={onClose}
+                        disabled={busy}
+                    >
+                        ×
+                    </button>
+                </div>
+                <p className="danger-hint">
+                    将永久删除该存档及其全部角色、装备与进度，不可恢复。删除后大退重开游戏客户端会自动创建全新存档，已验证设备仍保留在列表中。
+                </p>
+                <form className="form" onSubmit={submit} noValidate>
+                    <label className="field">
+                        <span>当前门户登录密码</span>
+                        <input
+                            type="password"
+                            value={password}
+                            onChange={event => setPassword(event.target.value)}
+                            autoComplete="current-password"
+                            placeholder="输入密码确认删除"
+                            maxLength={72}
+                            autoFocus
+                            disabled={busy}
+                        />
+                    </label>
+                    {error && <p className="form-error" role="alert">{error}</p>}
+                    <div className="modal-actions">
+                        <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>
+                            取消
+                        </button>
+                        <button type="submit" className="btn btn-danger-solid" disabled={busy}>
+                            {busy ? "删除中…" : "确认永久删除"}
+                        </button>
+                    </div>
+                </form>
             </div>
         </div>
     )
