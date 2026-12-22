@@ -27,11 +27,20 @@ export interface StartEntryInput<TActiveQuest> {
     updatePartySlot: boolean
     activeQuest: TActiveQuest
     now: Date
+    abandonSingleActiveQuest?: boolean
+}
+
+export interface AbandonedSingleActiveQuest {
+    itemList: Record<string, number>
 }
 
 export interface StartEntryDependencies<TActiveQuest> {
     transaction<T>(operation: () => T): T
     getActiveQuest?(playerId: number): unknown | null
+    abandonSingleActiveQuest?(
+        playerId: number,
+        now: Date,
+    ): AbandonedSingleActiveQuest | null
     getPlayer(playerId: number): StartEntryPlayer | null
     computeStamina(player: StartEntryPlayer): number
     withEntryItemInventory: WithEntryItemInventory
@@ -47,6 +56,7 @@ export interface StartEntryResult {
     afterStamina: number
     entryItemId: number | null
     entryItemCount: number | null
+    itemList: Record<string, number>
 }
 
 export class PlayerNotFoundError extends Error {
@@ -85,8 +95,10 @@ export class InsufficientStaminaError extends Error {
 }
 
 export function buildStartEntryItemList(
-    result: Pick<StartEntryResult, "entryItemId" | "entryItemCount">,
+    result: Pick<StartEntryResult, "entryItemId" | "entryItemCount">
+        & Partial<Pick<StartEntryResult, "itemList">>,
 ): Record<string, number> {
+    if (result.itemList) return result.itemList
     if (result.entryItemId === null || result.entryItemCount === null) return {}
     return { [result.entryItemId]: result.entryItemCount }
 }
@@ -96,8 +108,15 @@ export function runStartEntryTransaction<TActiveQuest>(
     dependencies: StartEntryDependencies<TActiveQuest>,
 ): StartEntryResult {
     const result = dependencies.transaction(() => {
+        let refundedItemList: Record<string, number> = {}
         if (dependencies.getActiveQuest?.(input.playerId) != null) {
-            throw new ActiveQuestAlreadyExistsError(input.playerId)
+            const abandoned = input.abandonSingleActiveQuest === true
+                ? dependencies.abandonSingleActiveQuest?.(input.playerId, input.now) ?? null
+                : null
+            if (abandoned === null) {
+                throw new ActiveQuestAlreadyExistsError(input.playerId)
+            }
+            refundedItemList = abandoned.itemList
         }
         const player = dependencies.getPlayer(input.playerId)
         if (!player) throw new PlayerNotFoundError(input.playerId)
@@ -168,11 +187,16 @@ export function runStartEntryTransaction<TActiveQuest>(
         dependencies.persistActiveQuest(input.playerId, input.activeQuest)
         dependencies.afterPersist?.(input.playerId)
 
+        const entryItemList: Record<string, number> = entryItemId !== null
+            && entryItemCount !== null
+            ? { [entryItemId]: entryItemCount }
+            : {}
         return {
             beforeStamina: currentStamina,
             afterStamina,
             entryItemId,
             entryItemCount,
+            itemList: { ...refundedItemList, ...entryItemList },
         }
     })
     dependencies.publishActiveQuest(input.playerId, input.activeQuest)

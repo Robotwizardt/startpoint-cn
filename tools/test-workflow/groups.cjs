@@ -730,6 +730,7 @@ const TEST_GROUPS = Object.freeze({
             "tools/perf/single_battle_settlement_baseline.test.cjs",
             "tools/quest_entry_lifecycle.test.cjs",
             "tools/quest_resource_lifecycle.test.cjs",
+            "tools/multi_abandon_single_start.test.cjs",
             "tools/single_battle_abort_numeric_validation.test.cjs",
             "tools/single_battle_abort_validation.test.cjs",
             "tools/single_battle_identity_reads.test.cjs",

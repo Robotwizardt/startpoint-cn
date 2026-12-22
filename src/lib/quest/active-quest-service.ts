@@ -209,6 +209,35 @@ export function runAbortActiveQuestTransaction(
     })
 }
 
+export function abandonSingleActiveQuestInTransaction(
+    playerId: number,
+    now: Date,
+): { itemList: Record<string, number> } | null {
+    const storedQuest = getPlayerActiveQuestSync(playerId)
+    if (!storedQuest || storedQuest.isMulti) return null
+    const result = runAbortEntryTransaction({
+        playerId,
+        playId: storedQuest.playId,
+        questId: storedQuest.questId,
+        category: storedQuest.category,
+        now,
+    }, {
+        transaction: operation => operation(),
+        getActiveQuest: getPlayerActiveQuestSync,
+        getPlayer: getPlayerSync,
+        computeStamina: computeEntryLifecycleStamina,
+        updatePlayer: updatePlayerSync,
+        withEntryItemInventory: withEntryItemInventoryWithinTransactionSync,
+        deleteActiveQuest: deletePlayerActiveQuestSync,
+        // 外层 start 事务提交后由 publishActiveQuest 覆盖为多人局；
+        // 事务回滚时保留内存中的单人局，避免提前清空。
+        clearActiveQuest: () => {},
+        getEntryCost: (category, questId) => getQuestEntryCost(category, questId),
+    })
+    if (!result.cancelled) return null
+    return { itemList: result.itemList }
+}
+
 export function releaseAbandonedMultiActiveQuest(
     playerId: number,
     roomNumber: string,

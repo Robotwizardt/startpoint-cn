@@ -6,6 +6,7 @@ import { generateDataHeaders, realToVirtual } from "../../utils";
 import { getRoom, disbandRoom } from "../room/manager";
 import { sessionManager } from "../state/SessionManager";
 import {
+    abandonSingleActiveQuestInTransaction,
     ActiveQuestSettlementConflictError,
     activeQuests,
     persistActiveQuest,
@@ -337,9 +338,11 @@ export function registerBattleRoutes(fastify: FastifyInstance, context: MultiHtt
                 updatePartySlot: questData.fixedParty === undefined,
                 activeQuest,
                 now: startTime,
+                abandonSingleActiveQuest: true,
             }, {
                 transaction: operation => getDb().transaction(operation)(),
                 getActiveQuest: getPlayerActiveQuestSync,
+                abandonSingleActiveQuest: abandonSingleActiveQuestInTransaction,
                 getPlayer: getPlayerSync,
                 computeStamina: computeRealTimeStamina,
                 withEntryItemInventory: withEntryItemInventoryWithinTransactionSync,
