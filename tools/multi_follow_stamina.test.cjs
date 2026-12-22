@@ -283,6 +283,6 @@ test("getLocalGuestStaminaCost halves before campaign and frees mutual follows",
 test("battle start composes host full cost with follow-aware guest cost", () => {
     const source = fs.readFileSync(
         path.join(__dirname, "../src/multi/http/battle.ts"), "utf8")
-    assert.match(source, /isRoomHost\s*\?\s*getStaminaCost\(questKey\)\.cost\s*:\s*getLocalGuestStaminaCost\(/)
+    assert.match(source, /isRoomHost\s*\?\s*getStaminaCost\(questKey\)\.cost\s*:\s*bellRecruitment !== null\s*\?\s*0\s*:\s*getLocalGuestStaminaCost\(/)
     assert.match(source, /resolveRoomEstablisherFollowStateSync\(\{/)
 })

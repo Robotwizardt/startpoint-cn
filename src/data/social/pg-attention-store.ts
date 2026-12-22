@@ -126,6 +126,17 @@ export function createPgAttentionStore(nodeId: string, pool: Pool): AttentionSto
             return result.rows.length > 0 ? mapRecruitmentRow(result.rows[0] as Record<string, unknown>) : null
         },
 
+        async findRecruitmentByKeyForStart(attentionKey, nowMs) {
+            const result = await pool.query(
+                `SELECT ${RECRUITMENT_COLUMNS} FROM attention_recruitments
+                 WHERE node_id = $1 AND attention_key = $2
+                     AND status IN ('open', 'closed') AND expires_at_ms > $3
+                 LIMIT 1`,
+                [nodeId, attentionKey, nowMs],
+            )
+            return result.rows.length > 0 ? mapRecruitmentRow(result.rows[0] as Record<string, unknown>) : null
+        },
+
         async findOpenRecruitmentForRoom(hostViewerId, roomNumber, nowMs, includeExpired = false) {
             const expiryFilter = includeExpired ? "" : "AND expires_at_ms > $4"
             const params = includeExpired

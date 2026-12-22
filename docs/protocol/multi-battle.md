@@ -175,12 +175,12 @@ Session TCP 在正常 `stop`、fatal teardown 和 startup failure 路径都会�
 
 | 路由 | 当前职责 |
 |---|---|
-| `start` | 重新校验请求节点与房间固定兼容性、玩家成员身份及关卡一致性；兼容性校验在任何本地扣费或 active quest 写入前完成。铃铛进房（请求携 attention_key）经 T2 门票校验（open 且房间/房主匹配且持有效投递行）冻结 cond92 资格并记账 accepted，无 key/无效 key 走实时判定不影响开战。每位真人分别写入 active quest：房主预扣完整体力和 Always 门票，guest 按 Follow 关系计费（互关/可信跨服 0，其余折半后应用 Campaign，见 [同服 Follow 与跨服房间兼容](../systems/follow.md)）；`raising_state=4` 已由 TCP StartBattle 建立 |
+| `start` | 重新校验请求节点与房间固定兼容性、玩家成员身份及关卡一致性；兼容性校验在任何本地扣费或 active quest 写入前完成。铃铛进房（请求携 attention_key）经 T2 门票校验（招募未过期、房间/房主匹配且持有效投递行；房主 StartBattle 关闭招募后客机仍可凭该未过期 closed 招募解析）冻结 cond92 资格并记账 accepted，无 key/无效 key 走实时判定不影响开战。每位真人分别写入 active quest：房主预扣完整体力和 Always 门票，铃铛响应客机 0 体力，其余 guest 按 Follow 关系计费（互关/可信跨服 0，其余折半后应用 Campaign，见 [同服 Follow 与跨服房间兼容](../systems/follow.md)）；`raising_state=4` 已由 TCP StartBattle 建立 |
 | `finish` | 由 Hub 授权 retained completion fact，再按 `play_id + category + quest_id` 校验多人 active quest，并拒绝负 Mana、非法分数/耗时、continue 次数或 Boost 余额不一致；各节点只结算自己的存档；全部剩余真人 Finalize 后 coordinator 只释放座位并清 battle runtime，房间保持 state 4，房主返回（prepare/select/restore）才恢复为状态 1 |
 | `abort` | 先在本地事务中退款并取消 active quest，提交后再 best-effort 通知 coordinator；房主放弃时解散房间，成员放弃时从权威当局参与者中移除并立即重判剩余成员是否全部 Finalize |
 | `play_continue` | 同时核对内存与 SQLite active quest；SQLite 提交成功后才更新内存 continue count。当前多人续关不扣星导石 |
 
-多人客户端会让每位真人分别请求 `start`，因此 active quest 是玩家级状态，不由房主记录替代成员记录。房主身份使用 Hub 内部的 `nodeSessionId + viewerId` 复合身份判断，不能由请求字段或节点本地 player ID 声明。guest 成员的体力扣费遵循 start 行的 Follow 规则（互关/可信跨服为 0，其余折半后应用 Campaign；入场物品成本仅房主侧收取），但仍会保存自己的 `play_id`、房间号和关卡身份，以供 finish、abort、重连与多场景结束校验使用。
+多人客户端会让每位真人分别请求 `start`，因此 active quest 是玩家级状态，不由房主记录替代成员记录。房主身份使用 Hub 内部的 `nodeSessionId + viewerId` 复合身份判断，不能由请求字段或节点本地 player ID 声明。guest 成员的体力扣费遵循 start 行规则（铃铛响应 0；其余按 Follow：互关/可信跨服为 0，其余折半后应用 Campaign；入场物品成本仅房主侧收取），但仍会保存自己的 `play_id`、房间号和关卡身份，以供 finish、abort、重连与多场景结束校验使用。
 
 `finish` 请求不要求携带 `room_number`；服务端从 active quest 恢复房间身份。`statistics` 必须是非空对象，`elapsed_time_ms` 必须为正安全整数，`add_mana`、`score` 和 `continue_count` 不得为负。Boost 点在 finish 时确认扣除，余额不足时整个结算拒绝，不会写成负数。
 

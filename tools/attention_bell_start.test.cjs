@@ -1,10 +1,11 @@
 "use strict"
 
 // multi /start（quest/start multi）铃铛进房解析语义回归：
-// resolveBellRecruitmentForStart 只接受 open 且 (room_number, 房主) 与当前战斗
-// 完全一致、且该 viewer 持有效投递行（T2 门票，批次一：delivered/accepted 持票、
+// resolveBellRecruitmentForStart 接受未过期的 open 或 closed 招募（房主 startBattle
+// 会先关闭招募，客机随后 start 仍需解析铃铛资格），且 (room_number, 房主) 与当前
+// 战斗完全一致、该 viewer 持有效投递行（T2 门票：delivered/accepted 持票、
 // declined/缺失无票——attention_key 只经 check 下发，无票即伪造）；
-// 防伪 key / 跨房间 key / 过期 / 关闭一律 fail-open 为 null
+// 防伪 key / 跨房间 key / 过期 / declined 一律 fail-open 为 null
 // （退回实时 isNewbieHostSync 判定，不影响正常开战）。
 
 require("./test-workflow/bootstrap.cjs").bootstrap()
@@ -106,10 +107,29 @@ assert.ok(
     "持 B 房投递行的 guest 正常进房",
 )
 
-// 关闭 → null
+// declined 后即使关闭 → null（无有效投递票）
 await await closeRecruitmentForRoom(HOST_VIEWER, ROOM)
 assert.equal(await resolveBellRecruitmentForStart(recruitment.attentionKey, ROOM, HOST_VIEWER, GUEST_VIEWER), null,
-    "已关闭招募不得作为铃铛进房依据")
+    "已拒绝且关闭的招募不得作为铃铛进房依据")
+
+// 房主 startBattle 先关招募、客机随后 start：持有效投递票的未过期 closed 招募仍可解析
+const closedRoom = "667788"
+const closedRecruitment = await getOrCreateRecruitmentForRoom({
+    hostPid: 504, hostViewerId: 9504, category: 1, questId: 1001001,
+    roomNumber: closedRoom, isNewbieHost: true, establisherJson: "{}", nowMs,
+})
+await await recordDeliveries(9505, [closedRecruitment.id])
+await await closeRecruitmentForRoom(9504, closedRoom)
+const closedMatched = await resolveBellRecruitmentForStart(
+    closedRecruitment.attentionKey, closedRoom, 9504, 9505,
+)
+assert.ok(closedMatched !== null, "未过期的 closed 招募仍应解析铃铛资格")
+assert.equal(closedMatched.id, closedRecruitment.id)
+assert.equal(closedMatched.isNewbieHost, true)
+db.prepare("UPDATE attention_recruitments SET expires_at_ms = 1 WHERE id = ?").run(closedRecruitment.id)
+assert.equal(await resolveBellRecruitmentForStart(
+    closedRecruitment.attentionKey, closedRoom, 9504, 9505,
+), null, "已过期的 closed 招募不得解析")
 
 
 })().catch(error => {

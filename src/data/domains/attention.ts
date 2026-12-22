@@ -63,6 +63,9 @@ export interface AttentionStore {
     /** 记帐真下发的投递行（INSERT OR IGNORE，幂等） */
     recordDeliveries(viewerId: number, recruitmentIds: number[]): Promise<void>
     findOpenRecruitmentByKey(attentionKey: string, nowMs: number): Promise<AttentionRecruitment | null>
+    /** quest/start 铃铛响应解析：允许已因本房开战被关闭的招募（status IN open/closed），
+     * 但仍要求未过期（expires_at_ms > nowMs）与有效投递行由调用方校验。 */
+    findRecruitmentByKeyForStart(attentionKey: string, nowMs: number): Promise<AttentionRecruitment | null>
     /** summon 释放判定用：按 (房主, 房间) 读 open 招募；过期/关闭返回 null；
      * includeExpired=true 时不过滤过期（释放点服务端接管行寿命的兜底读） */
     findOpenRecruitmentForRoom(hostViewerId: number, roomNumber: string, nowMs: number, includeExpired?: boolean): Promise<AttentionRecruitment | null>
@@ -235,6 +238,16 @@ export function createSqliteAttentionStore(db: Database): AttentionStore {
             return row !== undefined ? mapRecruitmentRow(row) : null
         },
 
+        /** 铃铛响应进房：房主 startBattle 会先关闭招募，客机随后 start 仍需
+         * 凭未过期的 closed 招募解析出铃铛资格（过期/expired 返回 null） */
+        async findRecruitmentByKeyForStart(attentionKey, nowMs) {
+            const row = db.prepare(`
+                SELECT * FROM attention_recruitments
+                WHERE attention_key = ? AND status IN ('open', 'closed') AND expires_at_ms > ?
+            `).get(attentionKey, nowMs) as Record<string, unknown> | undefined
+            return row !== undefined ? mapRecruitmentRow(row) : null
+        },
+
         /** summon 释放判定用：按 (房主, 房间) 读 open 招募；过期/关闭返回 null；
          * includeExpired=true 时不过滤过期（释放点服务端接管行寿命的兜底读） */
         async findOpenRecruitmentForRoom(hostViewerId, roomNumber, nowMs, includeExpired = false) {
@@ -388,6 +401,11 @@ export function getAttentionStore(): AttentionStore {
     return configuredAttentionStore
 }
 
+/** 仅测试用：进程内 close+重建数据库后复位进程级单例（生产仅关机时关闭主库） */
+export function resetAttentionStoreForTest(): void {
+    configuredAttentionStore = null
+}
+
 // ---- 兼容层：保持 A1 的模块级函数导出（调用点与既有测试零改动） ----
 
 export async function getOrCreateRecruitmentForRoom(input: Parameters<AttentionStore["getOrCreateRecruitmentForRoom"]>[0]): Promise<{ id: number; attentionKey: string; created: boolean }> {
@@ -404,6 +422,10 @@ export async function recordDeliveries(viewerId: number, recruitmentIds: number[
 
 export async function findOpenRecruitmentByKey(attentionKey: string, nowMs: number): Promise<AttentionRecruitment | null> {
     return getAttentionStore().findOpenRecruitmentByKey(attentionKey, nowMs)
+}
+
+export async function findRecruitmentByKeyForStart(attentionKey: string, nowMs: number): Promise<AttentionRecruitment | null> {
+    return getAttentionStore().findRecruitmentByKeyForStart(attentionKey, nowMs)
 }
 
 export async function findOpenRecruitmentForRoom(

@@ -47,10 +47,13 @@ Follow 关系只存在于同一个 `starpoint-cn` 实例和同一套 SQLite 内�
   该值不是关系事实，不得进入 Follow 列表、profile、结算 `follow_info`、
   player-save 或关系表。
   - 不可信身份：`0`（fail-closed，无跨服加成）。
-- guest 实际体力（`src/lib/stamina-cost.ts`）：互关（state 1）与可信跨服 guest
-  为 `0`；其余（0/2/3）先 `floor(raw × 0.5)` 再应用 Campaign（对折半值）；
-  房主保持完整 `getStaminaCost().cost`。实际成本写入 active quest，失败/abort/
-  恢复按保存值处理（与既有退款语义一致）。
+- guest 实际体力（`src/lib/stamina-cost.ts`、`src/multi/http/battle.ts`）：
+  响应救援铃铛（携有效 `attention_key`，招募未过期、房间/房主一致且持有效投递行；
+  房主 `StartBattle` 先关闭招募不影响客机随后 `start` 解析）为 `0`；其余按
+  Follow 关系——互关（state 1）与可信跨服 guest 为 `0`，其余（0/2/3）先
+  `floor(raw × 0.5)` 再应用 Campaign（对折半值）；房主保持完整
+  `getStaminaCost().cost`。实际成本写入 active quest，失败/abort/恢复按保存值
+  处理（与既有退款语义一致）。
 - 结算 `follow_info`（`src/lib/quest/finish/follow-info.ts`）：以 Coordinator 最终
   `BattleStatus.participants` 为权威参与者集合，只投影与当前请求者同一
   `nodeSessionId` 的队友；跨节点队友即使提交相同裸 `viewer_id` 也不会回退到本地

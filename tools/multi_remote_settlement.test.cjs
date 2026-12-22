@@ -548,7 +548,12 @@ const restoreContentSnapshot = installBundledGameplaySnapshot({
 const { closeDatabase, initializeDatabase } = require("../src/data")
 const { getDb } = require("../src/data/db")
 const { insertAccountSync } = require("../src/data/domains/account")
-const { getOrCreateRecruitmentForRoom, recordDeliveries } = require("../src/data/domains/attention")
+const {
+    closeRecruitmentForRoom,
+    getOrCreateRecruitmentForRoom,
+    recordDeliveries,
+    resetAttentionStoreForTest,
+} = require("../src/data/domains/attention")
 const {
     getPlayerCollectedItemTotalSync,
     getPlayerItemSync,
@@ -1176,6 +1181,7 @@ async function closeProductionHome(home) {
         delete activeQuests[home.playerId]
         await home.app.close()
     }
+    resetAttentionStoreForTest()
     closeDatabase()
 }
 
@@ -1309,6 +1315,87 @@ test("production /start charges only the host in isolated SQLite home saves", as
             1,
             "guest no-cost start must not change collected total",
         )
+    } finally {
+        await closeProductionHome(home)
+    }
+})
+
+test("production /start charges no stamina to a bell guest after host start closes recruitment", async () => {
+    let home
+    try {
+        const sameNodeHost = { nodeSessionId: "node-guest", viewerId: host.viewerId }
+        const sameNodeGuest = { nodeSessionId: "node-guest", viewerId: guest.viewerId }
+        const playId = "bell-closed-recruitment"
+        const room = Object.freeze({
+            battleSessionId,
+            roomNumber,
+            host: sameNodeHost,
+            participants: [sameNodeHost, sameNodeGuest],
+            finalized: false,
+        })
+        home = await openProductionHome(playId, guest, false,
+            { verify: async () => ({ ok: true, isHost: false }) },
+            {
+                coordinator: {
+                    getRoomStatus: async () => ({
+                        ok: true,
+                        value: {
+                            roomNumber,
+                            host: sameNodeHost,
+                            members: [sameNodeHost, sameNodeGuest],
+                            category: productionQuest.category,
+                            questId: productionQuest.questId,
+                        },
+                    }),
+                    startBattle: async () => ({ ok: true, value: room }),
+                    finalizeBattle: async () => ({ ok: true, value: { ...room, finalized: true } }),
+                    abortBattle: async () => ({ ok: true, value: undefined }),
+                },
+                getParticipant: () => sameNodeGuest,
+            })
+        updatePlayerSync({
+            id: home.playerId,
+            stamina: 1,
+            staminaHealTime: new Date(Date.now() + 3_600_000),
+        })
+        const questFields = {
+            category: productionQuest.category,
+            quest_id: productionQuest.questId,
+        }
+        // 同节点无互关的非铃铛客机需半价 5 体力，只有 1 点 → 拒绝
+        const withoutBell = await home.app.inject({
+            method: "POST",
+            url: "/start",
+            payload: startPayload(guest.viewerId, `${playId}-no-bell`, questFields),
+        })
+        assert.equal(withoutBell.statusCode, 400, withoutBell.body)
+
+        // 房主 startBattle 先关闭招募，客机随后携 attention_key 开战：铃铛响应 0 体力
+        const recruitment = await getOrCreateRecruitmentForRoom({
+            hostPid: 10,
+            hostViewerId: sameNodeHost.viewerId,
+            category: productionQuest.category,
+            questId: productionQuest.questId,
+            roomNumber,
+            isNewbieHost: true,
+            establisherJson: "{}",
+            nowMs: Date.now(),
+        })
+        await recordDeliveries(guest.viewerId, [recruitment.id])
+        await closeRecruitmentForRoom(sameNodeHost.viewerId, roomNumber)
+        const withBell = await home.app.inject({
+            method: "POST",
+            url: "/start",
+            payload: startPayload(guest.viewerId, playId, {
+                ...questFields,
+                attention_key: recruitment.attentionKey,
+            }),
+        })
+        assert.equal(withBell.statusCode, 200, withBell.body)
+        assert.equal(getPlayerSync(home.playerId).stamina, 1)
+        assert.equal(getPlayerSync(home.playerId).totalStaminaUsed, 0)
+        assert.equal(getPlayerItemSync(home.playerId, productionQuest.ticketId), 1)
+        assert.equal(getPlayerActiveQuestSync(home.playerId).newbieRescueEligible, true)
     } finally {
         await closeProductionHome(home)
     }

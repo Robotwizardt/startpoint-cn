@@ -59,7 +59,7 @@ import { buildFollowBonusInfo } from "../../lib/follow-bonus";
 import { resolveLocalRescueFragmentEligibility } from "../rescue-fragment-reward";
 import { isNewbieHostSync } from "../../lib/newbie-host";
 import {
-    findOpenRecruitmentByKey,
+    findRecruitmentByKeyForStart,
     hasActiveDelivery,
     recordResponse,
     type AttentionRecruitment,
@@ -89,10 +89,12 @@ export function cleanupAbortedMultiBattle(
 }
 
 /**
- * 铃铛进房解析：key 指向的招募必须 open，且房间号/房主与当前战斗一致，且该
+ * 铃铛进房解析：key 指向的招募必须未过期，且房间号/房主与当前战斗一致，且该
  * viewer 持有有效投递行（T2 门票：delivered/accepted 持票，declined 无票——
- * attention_key 只经 check 下发，无票即伪造）；任何失败（含 DB 异常）fail-open
- * 为 null 退回实时 isNewbieHostSync 判定。导出供回归测试直接锁定语义。
+ * attention_key 只经 check 下发，无票即伪造）。房主 startBattle 会先关闭招募，
+ * 客机随后 start 仍需凭未过期的 closed 招募解析资格（否则铃铛响应 0 体力丢失）；
+ * 任何失败（含 DB 异常）fail-open 为 null 退回实时 isNewbieHostSync 判定。
+ * 导出供回归测试直接锁定语义。
  */
 export async function resolveBellRecruitmentForStart(
     attentionKey: string | null,
@@ -103,7 +105,7 @@ export async function resolveBellRecruitmentForStart(
     if (attentionKey === null) return null;
     try {
         // F-06：招募行 TTL 写侧锚真实钟，过期判定与响应记账必须同域（虚拟钟会恒判未过期）
-        const recruitment = await findOpenRecruitmentByKey(attentionKey, getRealNowMs());
+        const recruitment = await findRecruitmentByKeyForStart(attentionKey, getRealNowMs());
         if (recruitment === null) return null;
         if (recruitment.roomNumber !== roomNumber || recruitment.hostViewerId !== hostViewerId) {
             return null;
@@ -243,9 +245,20 @@ export function registerBattleRoutes(fastify: FastifyInstance, context: MultiHtt
             room.value.host.nodeSessionId,
             room.value.host.viewerId,
         ) === identityKey;
-        // F4：房主全额；guest 按 follow 关系（同服真实 state / 可信跨服投影 1）
-        // 计费——互关与跨服 0，其余先折半再 Campaign。关系解析在最后一个异步
-        // Coordinator 校验后完成，随后同步进入开战事务。
+        // 铃铛响应解析先行:救援碎片严格模式(OFF)、新手计数(cond92)与客机
+        // 0 体力计费都以「本次参战是否为铃铛响应」为资格输入。
+        const bellRecruitment = await resolveBellRecruitmentForStart(
+            typeof body.attention_key === "string" && body.attention_key.length > 0
+                ? body.attention_key
+                : null,
+            room_number,
+            room.value.host.viewerId,
+            viewer_id,
+        );
+        // F4：房主全额；铃铛响应客机 0（官方 StaminaCostCalculator：
+        // attentionKey Some→Zero）；其余 guest 按 follow 关系（同服真实 state /
+        // 可信跨服投影 1）计费——互关与跨服 0，其余先折半再 Campaign。关系解析在
+        // 最后一个异步 Coordinator 校验后完成，随后同步进入开战事务。
         const hostContext = isRoomHost
             ? null
             : await context.resolvePlayerContext(room.value.host.viewerId);
@@ -263,22 +276,14 @@ export function registerBattleRoutes(fastify: FastifyInstance, context: MultiHtt
             : undefined;
         const staminaCost = isRoomHost
             ? getStaminaCost(questKey).cost
-            : getLocalGuestStaminaCost(questKey, guestFollowState);
+            : bellRecruitment !== null
+                ? 0
+                : getLocalGuestStaminaCost(questKey, guestFollowState);
         const coordinatorOrigin = await context.resolveCoordinatorOrigin({
             participant,
             roomNumber: battle.value.roomNumber,
         });
         const gameplaySettings = getServerGameplaySettingsSync();
-        // 铃铛响应解析先行:救援碎片严格模式(OFF)与新手计数(cond92)都以
-        // 「本次参战是否为铃铛响应」为资格输入。
-        const bellRecruitment = await resolveBellRecruitmentForStart(
-            typeof body.attention_key === "string" && body.attention_key.length > 0
-                ? body.attention_key
-                : null,
-            room_number,
-            room.value.host.viewerId,
-            viewer_id,
-        );
         const rescueFragmentEligible = resolveLocalRescueFragmentEligibility({
             allMultiRoomsEligible: gameplaySettings.multiRescueFragmentRewardsEnabled,
             isRoomHost,

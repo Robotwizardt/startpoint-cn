@@ -27,8 +27,8 @@
 | 「参与者一段时间无操作将自动准备完毕，并切换至自动模式」(L27) | `src/multi/tcp/lobby.ts:966`（Ready 帧 @1095）、NPC 侧自动就绪 `src/multi/tcp/lobby.ts:202-238`（checkHostAutoReady） | 不可对照（真人超时逻辑在客户端）／一致 | 服务端支持 Ready 状态机；NPC 已入座成员的就绪自动化在服务端（npc/rematch + auto-ready） |
 | 「房主与参与者互相关注时，参与者的体力消耗为0」(L29) | `src/lib/stamina-cost.ts:33-40`（state===1 → 0 @37）；计费点 `src/multi/http/battle.ts:246-266`；关系解析 `src/multi/follow-policy.ts:27-43`、`src/lib/follow/state.ts:20-35` | 一致 | 互关=LocalFollowState 1。客户端同构：`wf-cn-client-as3-20261014/scripts/pinball/common/data/quest/cost/StaminaCostCalculator.as:62-70`（Some(1)→Zero） |
 | 「房主与参与者单向关注时，参与者的体力消耗为原本的1/2」(L31) | `src/lib/stamina-cost.ts:38-39`（非 1 → `floor(base*0.5)` 再套 Campaign）；`src/lib/stamina-cost.ts:24-27`（先减免后折扣） | 一致 | state 2/3（任一方向单向）均折半。客户端同构：StaminaCostCalculator.as:66（Some(≠1)→Halved）＋先折半后 Campaign（as:91-106） |
-| 「响应救援请求而加入合作战斗时不消耗体力」(L33) | 计费点无此分支：`src/multi/http/battle.ts:264-266`（guest 只按 follow 计费）；attention_key 只用于新手资格与记账 `src/multi/http/battle.ts:279-304` | **未实现（偏差）** | 官方客户端明确：`StaminaCostCalculator.as:55-59`（attentionKey Some→Zero）。本服铃铛响应者若与房主非互关，仍被扣 1/2（见 P1） |
-| （延伸，帮助未覆盖）新手房主救援客机 0 体力 | 官方客户端 `StaminaCostCalculator.as:56`（isNewbie→Zero）、`wf-cn-client-as3-20261014/scripts/pinball/scene/bossBattle/room/MultiBattleRoomScene.as:1041`；本服仅用于任务计数 `src/lib/newbie-host.ts`、`src/multi/http/battle.ts:277-296` | 帮助未覆盖 | 客户端反编译口径存在（isNewbie 旗标→0）；本服未实现体力免费。帮助正文无此条款，不作为偏差计 |
+| 「响应救援请求而加入合作战斗时不消耗体力」(L33) | 计费点 `src/multi/http/battle.ts:245-289`：先解析铃铛资格（`findRecruitmentByKeyForStart` 允许房主 StartBattle 已关闭但未过期的招募），铃铛响应客机 `staminaCost=0`；其余 guest 按 follow 计费；`src/lib/stamina-cost.ts:33-40` | 一致（2026-12-22 修复） | 官方客户端：`StaminaCostCalculator.as:55-59`（attentionKey Some→Zero）。回归见 `tools/attention_bell_start.test.cjs`、`tools/multi_remote_settlement.test.cjs` |
+| （延伸，帮助未覆盖）新手房主救援客机 0 体力 | 官方客户端 `StaminaCostCalculator.as:56`（isNewbie→Zero）、`wf-cn-client-as3-20261014/scripts/pinball/scene/bossBattle/room/MultiBattleRoomScene.as:1041`；本服仅用于任务计数 `src/lib/newbie-host.ts`、`src/multi/http/battle.ts:277-296` | 帮助未覆盖 | 客户端反编译口径存在（isNewbie 旗标→0）；铃铛响应路径已因救援 0 体力覆盖，非铃铛（房号/好友房）新手房主客机仍未实现体力免费。帮助正文无此条款，不作为偏差计 |
 | 「房主开自动连战后，一旦其他成员全部准备完成则将自动开始战斗」(L35) | autoStart 标记 `src/multi/tcp/lobby.ts:961-964`（@1099）；全员就绪广播 `src/multi/tcp/lobby.ts:257-278` | 一致（客户端驱动） | 自动连战的 StartBattle 仍由房主客户端发出；服务端维护 autoStart/ready 状态并广播 |
 | 「若战斗通关后体力足够，则将自动建立房间」(L37) | 房间 4→1 由房主返回恢复：`docs/protocol/multi-battle.md:407`；重赛房间重建路径 prepare/select/restore `src/multi/http/room.ts:90-181`、`252-337` | 一致（客户端重开房，服务端支持重赛态） | 自动重建由客户端 create_room；服务端保证当局 Finalize 后座位释放、房间保持 state 4 直至房主返回 |
 | 「其他成员开启自动连战并通关后，将以准备完成的状态自动返回房间」(L39) | NPC 同构实现：`src/multi/npc/rematch.ts:19-79`（4→1 后 NPC 以 ready=true 自动回房）；真人成员重连补票 `src/multi/http/room.ts:319-330` | 一致（NPC 侧服务端实现；真人侧客户端） | NPC 与真人同构（先到先得仲裁）；真人"自动返回+就绪"由其客户端执行 |
@@ -81,12 +81,13 @@
 
 ## 二、差异与问题清单
 
-### P1 — 救援响应加入未免体力（官方条款明文，未实现）
+### P1 — 救援响应加入未免体力（已修复 2026-12-22）
 
 - 条款：帮助 Battle_Boss.md L33「响应救援请求而加入合作战斗时不消耗体力」。
-- 实现：客机计费只看关注关系——`src/multi/http/battle.ts:264-266`：`isRoomHost ? 全额 : getLocalGuestStaminaCost(questKey, guestFollowState)`；`src/lib/stamina-cost.ts:33-40` 仅 state===1 免费，其余（0/2/3）折半再 Campaign。铃铛响应（attention_key，`battle.ts:281-288`）不参与计费。
-- 证据：官方客户端 `wf-cn-client-as3-20261014/scripts/pinball/common/data/quest/cost/StaminaCostCalculator.as:55-59`——`attentionKey` 为 Some（或 isNewbie）时恒 `TemporaryReducedStaminaCostKind.Zero`；且加成窗口内铃铛响应者在加入确认框看到的就是 0 消耗。本服 UI（search_room/verify_access_token/铃铛横幅）下发真实 follow 关系（`src/multi/http/lobby.ts:211-227`、`src/multi/http/social.ts:46-79`、`src/routes/api/attention.ts:97-103`），互关横幅 + 非互关扣 1/2 的组合会让响应者被扣费——直接违反帮助明文。
-- 影响：所有非互关的铃铛响应者被多扣体力；新手救援（is_newbie 横幅）同样被扣（该条帮助未写，但客户端同分支亦为 0）。
+- 原实现：客机计费只看关注关系，铃铛响应（attention_key）不参与计费；且房主 `startBattle` 会先关闭招募，客机随后 `start` 解析 `findOpenRecruitmentByKey`（要求 open）失败，导致铃铛资格丢失、仍按非互关折半扣费。
+- 修复（2026-12-22）：`src/data/domains/attention.ts` 新增 `findRecruitmentByKeyForStart`（SQLite/PG 同步，接受未过期 open/closed 招募）；`src/multi/http/battle.ts` 将铃铛解析前移到计费之前，铃铛响应客机 `staminaCost=0`，并保留房间/房主匹配与有效投递行校验；`tools/attention_bell_start.test.cjs` 与 `tools/multi_remote_settlement.test.cjs` 增加回归（closed 招募仍可解析、低体力铃铛客机 200 且不扣体力）。
+- 证据：官方客户端 `wf-cn-client-as3-20261014/scripts/pinball/common/data/quest/cost/StaminaCostCalculator.as:55-59`——`attentionKey` 为 Some（或 isNewbie）时恒 `TemporaryReducedStaminaCostKind.Zero`。
+- 残留：非铃铛路径的新手房主客机 0 体力（isNewbie 旗标）仍未实现，帮助正文无该条款。
 
 ### P2-1 → 复核改判「设计特性」(2026-11-08, 用户裁定) — 领主币碎片发放范围
 
@@ -116,7 +117,7 @@
 ### 帮助未覆盖（实现自有序，不计偏差）
 
 - 房主体力口径：帮助只写"参与者的体力消耗"（L29/L31），**从未写房主扣多少**。本服房主全额（`battle.ts:261-266`）与"仅参与者享受减免"的措辞自洽，且与客户端 StaminaCostCalculator（无房主减免分支）同构。
-- 无关注关系的客机体力：帮助未写。本服折半（state 0 → Halved）与客户端 Some(0)→Halved 显示口径一致（`StaminaCostCalculator.as:66`）；仅当 establisher_follow 字段缺失（Option None）时客户端才显示原价，本服所有响应均携带该字段。
+- 无关注关系的客机体力：帮助未写。本服折半（state 0 → Halved）与客户端 Some(0)→Halved 显示口径一致（`StaminaCostCalculator.as:66`）；仅当 establisher_follow 字段缺失（Option None）时客户端才显示原价，本服所有响应均携带该字段。铃铛响应已按 L33 为 0 体力。
 - NPC 联机（is_npc_mode、铃铛 NPC 释放、NPC 续战回房）：`src/multi/npc/*`、`src/multi/http/room.ts:184-249`（summon）。帮助正文完全未提 NPC 替补，属本服扩展。
 - 满员口径：真人+已入座 NPC 同权占 3 席（`src/multi/bell-gate.ts:4-18` 注释 D8）。帮助只说"房间满员"，未定义席位构成。
 
@@ -125,6 +126,6 @@
 **悬案 1：共斗体力消耗。** 帮助正文**给出了部分官方口径，但没有写全**：
 - 已明确（三条）：互关→参与者 0；单向关注→参与者 1/2（L29/L31）；**响应救援请求加入→0（L33）**。
 - 未明确：房主扣多少（通篇只提"参与者"）、无任何关注关系时客机扣多少、"1/2"是否再吃 Campaign 折扣。
-- 我们现有口径（房主全额 / 客机互关 0 / 其余折半再 Campaign）与帮助的互关 0、单向 1/2 两条一致；房主全额与帮助措辞自洽（帮助未覆盖）；无关系折半帮助未覆盖（但与客户端反编译显示口径一致）。**唯一实打实的差距是"救援响应 0 体力"这条明文条款我们没有实现（P1）**——而它恰恰是帮助已经给出官方口径的那一条。
+- 我们现有口径（房主全额 / 客机互关 0 / 其余折半再 Campaign）与帮助的互关 0、单向 1/2 两条一致；房主全额与帮助措辞自洽（帮助未覆盖）；无关系折半帮助未覆盖（但与客户端反编译显示口径一致）。原唯一实打实的差距是"救援响应 0 体力"这条明文条款没有实现（P1），已于 2026-12-22 修复并归档。
 
 **悬案 2：单人副本 + 铃铛。** 帮助正文**没有一句明文规定"单人战斗不能被铃铛加入"**，只能算隐含口径：招募动作被完全放进"多人游戏"流程（L21 选关卡→点"多人游戏"→招募；进房方式=房号或正在招募的房间），"单人游戏"侧无任何房间/招募/铃铛表述（L7 单人/多人二选一）。实现与本隐含口径一致：单人领主战 start（`src/routes/api/singleBattleQuest.ts:313`，`isMulti:false`）不建房间、不落招募行；铃铛只可能指向多人房（`share_room` 仅房主可用，`src/multi/http/room.ts:345-370`），投递有房间态门（未开战/房主在线/未满员，`src/multi/bell-gate.ts:11-18`），加入必须携 room_number+attention_key 走多人 start——单人局没有可被加入的面。判定：**帮助未明文覆盖，隐含一致；无实现缺口**。
