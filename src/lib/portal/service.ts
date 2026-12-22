@@ -2,7 +2,14 @@ import crypto from "node:crypto"
 import bcrypt from "bcryptjs"
 import { getDb } from "../../data/db"
 import { getAccountPlayersSync, getAccountSync } from "../../data/domains/account"
+import { getPlayerCharacterSync, getPlayerCharactersSync } from "../../data/domains/character"
 import { MailType, insertMailSync } from "../../data/domains/mail"
+import { getPlayerSync } from "../../data/domains/player"
+import {
+    getPlayerSingleQuestProgressSync,
+    insertPlayerQuestProgressSync,
+    updatePlayerQuestProgressSync,
+} from "../../data/domains/quest"
 import { getViewerIdSync } from "../../data/domains/session"
 import {
     countRecentWebBindCodesForTargetSync,
@@ -27,8 +34,24 @@ import {
 } from "../../data/domains/portal"
 import { removeAccountFromAdminState, resolvePlayerIdSync } from "../../data/activeAccount"
 import { clientSerializeDate } from "../../data/utils/date"
+import { givePlayerCharacterSync } from "../character"
+import { publishCharacterGrowthOwnerStateBestEffort } from "../character-growth/owner-publication"
 import { bumpEconomyGenerationForPlayer } from "../economy-response-cache"
+import { getCharacterStoryQuestIds, reconcileActiveMissionFacts } from "../mission"
+import { getAwakeFactKeysFromRewardGrants } from "../mission/awake-reward-facts"
+import { settleCharacterStoryFactMissions } from "../mission/story-fact-settlement"
+import { getQuestFromCategorySync } from "../quest-content"
+import { isQuestOutOfPeriodAt } from "../quest/open-period"
+import {
+    createRewardGrantExecutionPlan,
+    executeRewardGrantExecutionPlanAsTransactionOwnerSync,
+    type RewardGrantCommand,
+} from "../reward-grant"
+import { createRewardGrantItemOverflowPolicy } from "../reward-grant-item-overflow"
+import { getQuestJoinCharacterIds } from "../story-join-character"
+import { QuestCategory, RewardType } from "../types"
 import { getRealNowMs, type GameTimeContext, getGameTimeContext } from "../../runtime/time/game-time"
+import { getServerTime } from "../../utils"
 import { isRoomViewerMember, listActiveRooms } from "../../multi/room/manager"
 import { normalizeRealUdid } from "./auth"
 
@@ -698,4 +721,208 @@ export function deleteBoundGameAccount(input: {
         deletedGameAccountId: input.gameAccountId,
         deletedPlayerIds,
     }
+}
+
+export interface SkipCharacterStoriesResult {
+    skippedCount: number
+    freeVmoneyGranted: number
+    freeManaGranted: number
+    expPoolGranted: number
+    itemRewardCount: number
+}
+
+export function skipOwnedCharacterStories(input: {
+    webUserId: number
+    gameAccountId: number
+    nowRealDate?: Date
+}): SkipCharacterStoriesResult {
+    const nowRealDate = input.nowRealDate ?? new Date()
+    if (!Number.isSafeInteger(input.gameAccountId) || input.gameAccountId <= 0) {
+        throw new PortalError(400, "INVALID_ACCOUNT", "无效的存档编号")
+    }
+    const bound = getWebUserAccountByGameAccountIdSync(input.gameAccountId)
+    if (!bound) throw new PortalError(404, "ACCOUNT_NOT_FOUND", "存档未绑定到当前门户用户")
+    if (bound.web_user_id !== input.webUserId) {
+        throw new PortalError(403, "ACCOUNT_FORBIDDEN", "无权操作该存档")
+    }
+    if (isAccountInActiveMultiRoom(input.gameAccountId)) {
+        throw new PortalError(409, "ACTIVE_MULTI_ROOM", "该存档正在共斗房间中，请先退出房间后再操作")
+    }
+
+    const playerId = resolvePlayerIdSync(input.gameAccountId)
+    if (playerId === null) {
+        throw new PortalError(404, "PLAYER_NOT_FOUND", "未找到对应的游戏存档")
+    }
+
+    const virtualNowSec = getServerTime()
+    const virtualNowMs = virtualNowSec * 1000
+    const evaluationTime = new Date(virtualNowMs)
+    const nowIso = nowRealDate.toISOString()
+
+    const result = getDb().transaction((): SkipCharacterStoriesResult => {
+        const currentBound = getWebUserAccountByGameAccountIdSync(input.gameAccountId)
+        if (!currentBound || currentBound.web_user_id !== input.webUserId) {
+            throw new PortalError(404, "ACCOUNT_NOT_FOUND", "存档未绑定到当前门户用户")
+        }
+        const playerBefore = getPlayerSync(playerId)
+        if (playerBefore === null) {
+            throw new PortalError(404, "PLAYER_NOT_FOUND", "未找到对应的游戏存档")
+        }
+
+        const ownedCharacterIds = Object.keys(getPlayerCharactersSync(playerId))
+        const candidateQuestIds = new Set<number>()
+        for (const characterId of ownedCharacterIds) {
+            for (const questId of getCharacterStoryQuestIds(characterId)) {
+                candidateQuestIds.add(questId)
+            }
+        }
+
+        const orderedQuestIds = [...candidateQuestIds].sort((left, right) => left - right)
+        let skippedCount = 0
+        let totalBeads = 0
+        let totalMana = 0
+        let totalExp = 0
+        let itemRewardCount = 0
+        const otherRewardCommands: RewardGrantCommand[] = []
+        const joinCharacterIds = new Set<number>()
+        const joinedCharacters: Record<string, unknown>[] = []
+
+        for (const questId of orderedQuestIds) {
+            const questData = getQuestFromCategorySync(QuestCategory.CHARACTER, questId)
+            if (questData === null || questData.sPlusReward !== undefined) continue
+            if (isQuestOutOfPeriodAt(questData, virtualNowMs)) continue
+
+            const progress = getPlayerSingleQuestProgressSync(playerId, QuestCategory.CHARACTER, questId)
+            if (progress?.finished === true) continue
+
+            if (questData.clearReward !== undefined) {
+                const reward = questData.clearReward as RewardGrantCommand
+                if (reward.type === RewardType.BEADS) {
+                    totalBeads += reward.count
+                } else if (reward.type === RewardType.MANA) {
+                    totalMana += reward.count
+                } else if (reward.type === RewardType.EXP) {
+                    totalExp += reward.count
+                } else {
+                    if (reward.type === RewardType.ITEM
+                        || reward.type === RewardType.ELEMENT
+                        || reward.type === RewardType.AETHER) {
+                        itemRewardCount += reward.count
+                    }
+                    otherRewardCommands.push(reward)
+                }
+            }
+
+            for (const joinCharacterId of getQuestJoinCharacterIds(QuestCategory.CHARACTER, questId)) {
+                joinCharacterIds.add(joinCharacterId)
+                if (getPlayerCharacterSync(playerId, joinCharacterId) !== null) continue
+                const giveResult = givePlayerCharacterSync(playerId, joinCharacterId)
+                if (!giveResult?.character) {
+                    throw new Error(`Story join character ${joinCharacterId} is missing from character content.`)
+                }
+                joinedCharacters.push(giveResult.character as Record<string, unknown>)
+            }
+
+            if (progress === null) {
+                insertPlayerQuestProgressSync(playerId, QuestCategory.CHARACTER, {
+                    questId,
+                    finished: true,
+                    clearRank: 5,
+                })
+            } else {
+                updatePlayerQuestProgressSync(playerId, QuestCategory.CHARACTER, {
+                    questId,
+                    finished: true,
+                    clearRank: 5,
+                })
+            }
+            skippedCount += 1
+        }
+
+        if (skippedCount === 0) {
+            return {
+                skippedCount: 0,
+                freeVmoneyGranted: 0,
+                freeManaGranted: 0,
+                expPoolGranted: 0,
+                itemRewardCount: 0,
+            }
+        }
+
+        const aggregatedCommands: RewardGrantCommand[] = [
+            ...(totalBeads > 0 ? [{ type: RewardType.BEADS, count: totalBeads } as RewardGrantCommand] : []),
+            ...(totalMana > 0 ? [{ type: RewardType.MANA, count: totalMana } as RewardGrantCommand] : []),
+            ...(totalExp > 0 ? [{ type: RewardType.EXP, count: totalExp } as RewardGrantCommand] : []),
+            ...otherRewardCommands,
+        ]
+
+        let freeVmoneyGranted = 0
+        let freeManaGranted = 0
+        let expPoolGranted = 0
+        let invalidatedFactKeys: ReturnType<typeof getAwakeFactKeysFromRewardGrants> = []
+
+        if (aggregatedCommands.length > 0) {
+            const plan = createRewardGrantExecutionPlan(aggregatedCommands)
+            const grant = executeRewardGrantExecutionPlanAsTransactionOwnerSync(
+                playerId,
+                plan,
+                {
+                    playerId: playerBefore.id,
+                    freeMana: playerBefore.freeMana,
+                    freeVmoney: playerBefore.freeVmoney,
+                    expPool: playerBefore.expPool,
+                },
+                { itemOverflow: createRewardGrantItemOverflowPolicy(playerId) },
+            )
+            freeVmoneyGranted = grant.playerAfter.freeVmoney - playerBefore.freeVmoney
+            freeManaGranted = grant.playerAfter.freeMana - playerBefore.freeMana
+            expPoolGranted = grant.playerAfter.expPool - playerBefore.expPool
+            invalidatedFactKeys = getAwakeFactKeysFromRewardGrants(grant)
+        }
+
+        settleCharacterStoryFactMissions(playerId, evaluationTime)
+        reconcileActiveMissionFacts({ playerId, now: virtualNowMs })
+        publishCharacterGrowthOwnerStateBestEffort(
+            playerId,
+            [...joinCharacterIds],
+            [joinedCharacters],
+            {
+                invalidatedFactKeys: [
+                    ...invalidatedFactKeys,
+                    { kind: "questProgress" as const, sections: [QuestCategory.CHARACTER] },
+                ],
+            },
+            "portal/skip_character_stories",
+            evaluationTime,
+        )
+
+        const playerAfter = getPlayerSync(playerId)
+        if (playerAfter !== null) {
+            freeVmoneyGranted = playerAfter.freeVmoney - playerBefore.freeVmoney
+            freeManaGranted = playerAfter.freeMana - playerBefore.freeMana
+            expPoolGranted = playerAfter.expPool - playerBefore.expPool
+        }
+
+        insertWebAccountAuditSync({
+            webUserId: input.webUserId,
+            gameAccountId: input.gameAccountId,
+            deviceId: currentBound.active_device_id,
+            action: "skip_character_stories",
+            detail: `skipped=${skippedCount};beads=${freeVmoneyGranted};mana=${freeManaGranted};exp=${expPoolGranted};items=${itemRewardCount}`,
+            createdAt: nowIso,
+        })
+
+        return {
+            skippedCount,
+            freeVmoneyGranted,
+            freeManaGranted,
+            expPoolGranted,
+            itemRewardCount,
+        }
+    })()
+
+    if (result.skippedCount > 0) {
+        bumpEconomyGenerationForPlayer(playerId)
+    }
+    return result
 }

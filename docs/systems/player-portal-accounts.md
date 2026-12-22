@@ -2,7 +2,7 @@
 
 ## 范围与隔离边界
 
-玩家账号中心是独立的玩家自助前端，用于绑定游戏存档、管理受信任设备、切换设备当前存档以及自助删除本人已绑定存档（删后大退重开游戏自动创建新存档）；不提供存档导出/导入、管理端入口、邀请码或邮件发送功能。视觉样式对齐后台 `Starpoint CN` 白昼/黑夜双主题设计规范。
+玩家账号中心是独立的玩家自助前端，用于绑定游戏存档、管理受信任设备、切换设备当前存档、一键跳过已拥有角色的全部未读角色剧情领取首通奖励，以及自助删除本人已绑定存档（删后大退重开游戏自动创建新存档）；不提供存档导出/导入、管理端入口、邀请码或邮件发送功能。视觉样式对齐后台 `Starpoint CN` 白昼/黑夜双主题设计规范。
 
 - 源码位于 `portal/`，使用根仓已提升的 React + Vite + TypeScript 构建，不新增 npm 依赖、不改动根 `workspaces`。
 - 构建输出到 `web/portal/`（`base: "/portal/"`），与后台 `web/dist/` 完全分离。
@@ -40,6 +40,7 @@
 | `POST /accounts/rename-label` | 修改存档备注 |
 | `POST /accounts/unbind` | 解除门户与存档的关联（游戏存档仍保留在服务器） |
 | `POST /accounts/delete` | 输入当前门户密码永久删除本人已绑定存档（级联清理游戏存档与 `device_bindings`，保留受信任设备记录，重开游戏自动建新档） |
+| `POST /accounts/skip-character-stories` | 跳过本人已绑定存档内**已拥有角色**的全部未读角色剧情（`category = 3`），一次性领取首通奖励并同步任务/称号进度（幂等，共斗房中 `409`） |
 
 非 GET 请求要求 `X-Portal-Request: 1`，存在 `Origin` 时校验同源。错误统一返回 `{ error, code }`；常见状态码：`400` 验证码过期或无效，`401` 未登录/会话失效，`404` 玩家不存在，`409` 目标已在共斗房间或绑定冲突，`429` 发送冷却/尝试次数超限。
 
@@ -51,6 +52,7 @@
 - **切号生效与 `516` 兜底**：设备切换成功后需大退并重开游戏客户端重新走 `/tool/signup` → `/load`；若客户端未重启携带旧 `viewer_id` 直接请求 `/load`，且 `device_bindings` 已指向其他账号，服务端返回 `result_code: 516`。
 - **防误删保护**：旧 `/take_over/*` 流程拒绝迁移或删除已被门户绑定的源/目标账号；`account-cleanup` 自动清理跳过已绑定门户的账号。
 - **解绑与自助删档语义**：解绑设备/存档仅移除门户关联并清除对应 `takeover_udid`（若有），不会删除游戏存档本身。`POST /accounts/delete` 仅允许删除当前门户账号已绑定的存档，需验证当前门户登录密码（走 `PORTAL_AUTH` 限速）且不在活跃共斗房间中（否则 `409`）；事务内先写 `account_cleanup_audit`（`reason = 'portal_self_delete'`）和 `web_account_audit`（`action = 'delete_account'`），再级联删除账号/存档/`device_bindings`，保留 `web_user_devices` 以便重开游戏自动建新档后复用设备。
+- **一键跳过角色剧情语义**：`POST /accounts/skip-character-stories` 仅处理当前已持有角色名下 `category = 3` 且 `finished !== true` 的纯剧情关（不碰未拥有角色、主线/活动或紫色卡池试读）；事务内一次性汇总发放首通奖励并调用 `settleCharacterStoryFactMissions`、`reconcileActiveMissionFacts` 与 `publishCharacterGrowthOwnerStateBestEffort`，审计记录 `action = 'skip_character_stories'`。重复点击幂等返回 `skippedCount: 0`；操作完成后需大退重开游戏客户端刷新显示。
 
 ## 干净重建与部署
 

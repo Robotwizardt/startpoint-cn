@@ -873,3 +873,111 @@ test("self-service delete bound account enforces password, ownership, co-op guar
     assert.notEqual(newBinding.account_id, owned.account.id)
     assert.equal(getWebUserAccountByGameAccountIdSync(newBinding.account_id), null)
 })
+
+test("skip owned character stories clears only owned unread episodes idempotently with rewards and guards", async () => {
+    const { insertDefaultPlayerCharacterSync } = require("../src/data/domains/character")
+    const { getPlayerSingleQuestProgressSync, insertPlayerQuestProgressSync } = require("../src/data/domains/quest")
+    const { getCharacterStoryQuestIds } = require("../src/lib/mission")
+
+    const owner = await registerPortal("storyowner", "Passw0rd!")
+    const other = await registerPortal("storyother", "Passw0rd!")
+
+    const owned = createAccount("story-owned")
+    const ownedViewerId = 910000091
+    createViewer(owned.account.id, ownedViewerId)
+    insertDeviceBindingSync(882001, owned.account.id)
+    const unbound = createAccount("story-unbound")
+
+    // Bind owner's account
+    const bind = await requestBindCode(owner.cookie, String(ownedViewerId), "account")
+    assert.equal(bind.response.statusCode, 200, bind.response.payload)
+    const code = codeFromMail(latestBindMail(owned.player.id))
+    const confirmed = await confirmBindCode(owner.cookie, bind.body.challengeId, code, { label: "剧情测试号" })
+    assert.equal(confirmed.statusCode, 200, confirmed.payload)
+
+    // Ensure player owns character 1 (Alk) and NOT character 111001
+    // (or pick a known character with story quests that isn't already owned)
+    const { getPlayerCharactersSync } = require("../src/data/domains/character")
+    const ownedBeforeMap = getPlayerCharactersSync(owned.player.id)
+    if (!ownedBeforeMap[1]) insertDefaultPlayerCharacterSync(owned.player.id, 1)
+    const allOwnedIds = Object.keys(getPlayerCharactersSync(owned.player.id))
+    const ownedStoryIds = []
+    for (const cid of allOwnedIds) {
+        for (const qid of getCharacterStoryQuestIds(cid)) ownedStoryIds.push(qid)
+    }
+    const uniqueOwnedStoryIds = [...new Set(ownedStoryIds)].sort((a, b) => a - b)
+    assert.ok(uniqueOwnedStoryIds.length >= 2, `expected owned character story quests, got ${uniqueOwnedStoryIds.length}`)
+
+    // Mark the first owned episode already finished; remaining should be skipped
+    const preFinishedQuestId = uniqueOwnedStoryIds[0]
+    insertPlayerQuestProgressSync(owned.player.id, 3, {
+        questId: preFinishedQuestId,
+        finished: true,
+        clearRank: 5,
+    })
+
+    // Pick one unowned character's story quest to confirm it is NOT touched
+    const candidateUnownedChar = [111001, 111002, 111003, 121001, 131001, 211001]
+        .find(cid => !getPlayerCharactersSync(owned.player.id)[cid] && getCharacterStoryQuestIds(cid).length > 0)
+    assert.ok(candidateUnownedChar, "expected at least one unowned character with story quests")
+    const unownedQuestId = getCharacterStoryQuestIds(candidateUnownedChar)[0]
+
+    // Another web user rejected 403
+    const forbidden = await portalRequest("POST", "/api/portal/accounts/skip-character-stories", {
+        gameAccountId: owned.account.id,
+    }, other.cookie)
+    assert.equal(forbidden.statusCode, 403, forbidden.payload)
+
+    // Unbound account rejected 404
+    const notBound = await portalRequest("POST", "/api/portal/accounts/skip-character-stories", {
+        gameAccountId: unbound.account.id,
+    }, owner.cookie)
+    assert.equal(notBound.statusCode, 404, notBound.payload)
+
+    // Active co-op room blocks skipping with 409
+    const room = createRoom(1, 1001001, owned.player.id, ownedViewerId, 1, 0, 101)
+    addRoomMember(room.room_number, { nodeSessionId: "embedded", viewerId: ownedViewerId })
+    try {
+        const roomBlocked = await portalRequest("POST", "/api/portal/accounts/skip-character-stories", {
+            gameAccountId: owned.account.id,
+        }, owner.cookie)
+        assert.equal(roomBlocked.statusCode, 409, roomBlocked.payload)
+        assert.equal(responseJson(roomBlocked).code, "ACTIVE_MULTI_ROOM")
+    } finally {
+        disbandRoom(room.room_number)
+    }
+
+    const beforeVmoney = getPlayerSync(owned.player.id).freeVmoney
+    const expectedSkipped = uniqueOwnedStoryIds.length - 1
+    const firstRun = await portalRequest("POST", "/api/portal/accounts/skip-character-stories", {
+        gameAccountId: owned.account.id,
+    }, owner.cookie)
+    assert.equal(firstRun.statusCode, 200, firstRun.payload)
+    const firstJson = responseJson(firstRun)
+    const afterFirstVmoney = getPlayerSync(owned.player.id).freeVmoney
+    assert.equal(firstJson.ok, true)
+    assert.equal(firstJson.skippedCount, expectedSkipped)
+    assert.ok(firstJson.freeVmoneyGranted >= expectedSkipped * 15, `expected at least ${expectedSkipped * 15} beads, got ${firstJson.freeVmoneyGranted}`)
+    assert.equal(firstJson.freeVmoneyGranted, afterFirstVmoney - beforeVmoney)
+
+    for (const qid of uniqueOwnedStoryIds) {
+        assert.equal(getPlayerSingleQuestProgressSync(owned.player.id, 3, qid)?.finished, true)
+    }
+    assert.equal(getPlayerSingleQuestProgressSync(owned.player.id, 3, unownedQuestId), null)
+
+    const audit = getDb().prepare(
+        "SELECT detail FROM web_account_audit WHERE web_user_id = ? AND game_account_id = ? AND action = 'skip_character_stories'",
+    ).get(owner.user.id, owned.account.id)
+    assert.ok(audit)
+    assert.match(audit.detail, new RegExp(`skipped=${expectedSkipped}`))
+
+    // Second run is strictly idempotent: 0 skipped, 0 extra rewards
+    const secondRun = await portalRequest("POST", "/api/portal/accounts/skip-character-stories", {
+        gameAccountId: owned.account.id,
+    }, owner.cookie)
+    assert.equal(secondRun.statusCode, 200, secondRun.payload)
+    const secondJson = responseJson(secondRun)
+    assert.equal(secondJson.skippedCount, 0)
+    assert.equal(secondJson.freeVmoneyGranted, 0)
+    assert.equal(getPlayerSync(owned.player.id).freeVmoney, afterFirstVmoney)
+})

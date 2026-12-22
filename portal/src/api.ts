@@ -209,4 +209,15 @@ export const portalApi = {
         method: "POST",
         body: { gameAccountId, password },
     }),
+    skipCharacterStories: (gameAccountId: number) => request<{
+        ok: true
+        skippedCount: number
+        freeVmoneyGranted: number
+        freeManaGranted: number
+        expPoolGranted: number
+        itemRewardCount: number
+    }>("/accounts/skip-character-stories", {
+        method: "POST",
+        body: { gameAccountId },
+    }),
 }

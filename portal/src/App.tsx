@@ -474,7 +474,9 @@ function AccountCard({ account, devices, notify, onRefresh, onUnauthorized, onRe
     onRequestDelete: (account: PortalAccount) => void
 }) {
     const [confirming, setConfirming] = useState(false)
+    const [confirmingSkip, setConfirmingSkip] = useState(false)
     const [unbinding, setUnbinding] = useState(false)
+    const [skippingStories, setSkippingStories] = useState(false)
     const activeDevice = account.activeDeviceId !== null
         ? devices.find(device => device.deviceId === account.activeDeviceId) ?? null
         : null
@@ -503,6 +505,33 @@ function AccountCard({ account, devices, notify, onRefresh, onUnauthorized, onRe
             else notify("error", describeError(error))
         } finally {
             setUnbinding(false)
+        }
+    }
+
+    const skipCharacterStories = async () => {
+        setSkippingStories(true)
+        try {
+            const result = await portalApi.skipCharacterStories(account.gameAccountId)
+            setConfirmingSkip(false)
+            if (result.skippedCount === 0) {
+                notify("success", "没有可跳过的未读角色剧情")
+            } else {
+                const extras: string[] = []
+                if (result.freeManaGranted > 0) extras.push(`${result.freeManaGranted} 玛纳`)
+                if (result.expPoolGranted > 0) extras.push(`${result.expPoolGranted} 经验池`)
+                if (result.itemRewardCount > 0) extras.push(`${result.itemRewardCount} 道具`)
+                const extraText = extras.length > 0 ? `、${extras.join("、")}` : ""
+                notify(
+                    "success",
+                    `已跳过 ${result.skippedCount} 话角色剧情，获得 ${result.freeVmoneyGranted} 免费星导石${extraText}，大退重开游戏客户端生效`,
+                )
+            }
+            await onRefresh()
+        } catch (error) {
+            if (error instanceof ApiError && error.status === 401) onUnauthorized()
+            else notify("error", describeError(error))
+        } finally {
+            setSkippingStories(false)
         }
     }
 
@@ -538,9 +567,24 @@ function AccountCard({ account, devices, notify, onRefresh, onUnauthorized, onRe
             <div className="card-actions">
                 <button
                     type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={() => {
+                        setConfirming(false)
+                        setConfirmingSkip(true)
+                    }}
+                    disabled={unbinding || skippingStories || confirming || confirmingSkip || account.isInActiveRoom}
+                    title={account.isInActiveRoom ? "共斗房间中不可操作" : undefined}
+                >
+                    跳过角色剧情
+                </button>
+                <button
+                    type="button"
                     className="btn btn-sm"
-                    onClick={() => setConfirming(true)}
-                    disabled={unbinding || confirming}
+                    onClick={() => {
+                        setConfirmingSkip(false)
+                        setConfirming(true)
+                    }}
+                    disabled={unbinding || skippingStories || confirming || confirmingSkip}
                 >
                     解绑
                 </button>
@@ -548,12 +592,35 @@ function AccountCard({ account, devices, notify, onRefresh, onUnauthorized, onRe
                     type="button"
                     className="btn btn-sm btn-danger"
                     onClick={() => onRequestDelete(account)}
-                    disabled={unbinding || confirming || account.isInActiveRoom}
+                    disabled={unbinding || skippingStories || confirming || confirmingSkip || account.isInActiveRoom}
                     title={account.isInActiveRoom ? "共斗房间中不可删除" : undefined}
                 >
                     删除存档
                 </button>
             </div>
+            {confirmingSkip && (
+                <div className="confirm confirm-info" role="group" aria-label="确认跳过角色剧情">
+                    <span className="confirm-text">将跳过当前已拥有角色的全部未读剧情并领取首通奖励，完成后大退重开游戏客户端生效。</span>
+                    <div className="confirm-actions">
+                        <button
+                            type="button"
+                            className="btn btn-sm btn-primary"
+                            onClick={() => void skipCharacterStories()}
+                            disabled={skippingStories}
+                        >
+                            {skippingStories ? "处理中" : "确认跳过"}
+                        </button>
+                        <button
+                            type="button"
+                            className="btn btn-sm btn-ghost"
+                            onClick={() => setConfirmingSkip(false)}
+                            disabled={skippingStories}
+                        >
+                            取消
+                        </button>
+                    </div>
+                </div>
+            )}
             {confirming && (
                 <div className="confirm" role="group" aria-label="确认解绑存档">
                     <span className="confirm-text">仅解除门户关联，游戏存档仍保留在服务器。</span>

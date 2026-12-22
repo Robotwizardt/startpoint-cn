@@ -30,6 +30,7 @@ import {
     renameAccountLabel,
     renameDevice,
     requestBindCode,
+    skipOwnedCharacterStories,
     switchDeviceToAccount,
     unbindDevice,
     unbindGameAccount,
@@ -278,6 +279,18 @@ const portalApiPlugin = async (fastify: FastifyInstance) => {
             webUserId: portalUser.webUserId,
             gameAccountId,
             password: body.password,
+        })
+        return reply.status(200).send({ ok: true, ...result })
+    })
+
+    fastify.post("/accounts/skip-character-stories", { preHandler: rateLimitPreHandler(bindLimiter) }, async (request, reply) => {
+        const portalUser = requirePortalUser(request, reply)
+        if (!portalUser) return
+        const body = bodyOf(request)
+        const gameAccountId = requirePositiveInt(body.gameAccountId, "INVALID_ACCOUNT", "无效的存档编号")
+        const result = skipOwnedCharacterStories({
+            webUserId: portalUser.webUserId,
+            gameAccountId,
         })
         return reply.status(200).send({ ok: true, ...result })
     })

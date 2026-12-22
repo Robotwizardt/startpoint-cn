@@ -642,6 +642,11 @@ button:disabled {
   background: var(--fire-bg);
 }
 
+.confirm-info {
+  border-color: color-mix(in srgb, var(--water) 34%, transparent);
+  background: var(--info-bg);
+}
+
 .confirm-text {
   color: var(--ink);
   font-size: 13px;
