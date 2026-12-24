@@ -19,7 +19,12 @@ process.env.RATE_LIMIT_TAKEOVER_MAX = "1000"
 require("./test-workflow/bootstrap.cjs").bootstrap()
 
 const restoreContentSnapshot = require("./helpers/install-bundled-gameplay-snapshot.cjs")
-    .installBundledGameplaySnapshot()
+    .installBundledGameplaySnapshot({
+        additionalTableNames: [
+            "gacha_pool.json",
+            "cdndata/character_text.json",
+        ],
+    })
 process.once("exit", () => { restoreContentSnapshot() })
 
 const data = require("../src/data")
@@ -980,4 +985,178 @@ test("skip owned character stories clears only owned unread episodes idempotentl
     assert.equal(secondJson.skippedCount, 0)
     assert.equal(secondJson.freeVmoneyGranted, 0)
     assert.equal(getPlayerSync(owned.player.id).freeVmoney, afterFirstVmoney)
+})
+
+test("redeem character selector ticket enforces ownership, co-op guard, ticket stock, pool whitelist, new & duplicate grants, and audit", async () => {
+    const { getPlayerCharacterSync, getPlayerCharactersSync } = require("../src/data/domains/character")
+    const { getPlayerItemSync } = require("../src/data/domains/item")
+    const { setPlayerItemForMaintenanceSync } = require("../src/data/domains/item-maintenance")
+
+    const owner = await registerPortal("selowner", "Passw0rd!")
+    const other = await registerPortal("selother", "Passw0rd!")
+    const owned = createAccount("sel-owned")
+    const ownedViewerId = 910000101
+    createViewer(owned.account.id, ownedViewerId)
+    insertDeviceBindingSync(881021, owned.account.id)
+    getDb().prepare("UPDATE accounts SET takeover_udid = ? WHERE id = ?").run("sel-udid-1", owned.account.id)
+
+    const unbound = createAccount("sel-unbound")
+
+    const bind = await requestBindCode(owner.cookie, String(ownedViewerId), "account")
+    assert.equal(bind.response.statusCode, 200, bind.response.payload)
+    const code = codeFromMail(latestBindMail(owned.player.id))
+    const confirmed = await confirmBindCode(owner.cookie, bind.body.challengeId, code, { label: "自选测试号" })
+    assert.equal(confirmed.statusCode, 200, confirmed.payload)
+
+    // Give 1x 999002 (特别角色自选券) and 1x 999010 (新手限定角色自选券)
+    setPlayerItemForMaintenanceSync(owned.player.id, 999002, 1)
+    setPlayerItemForMaintenanceSync(owned.player.id, 999010, 1)
+
+    // Overview reflects combined selector ticket count = 2
+    const overviewResp = await portalRequest("GET", "/api/portal/overview", undefined, owner.cookie)
+    assert.equal(overviewResp.statusCode, 200, overviewResp.payload)
+    const accountSummary = responseJson(overviewResp).accounts.find(a => a.gameAccountId === owned.account.id)
+    assert.equal(accountSummary.selectorTicketCount, 2)
+
+    // Access control on GET selector-exchange
+    assert.equal(
+        (await portalRequest("GET", `/api/portal/accounts/${owned.account.id}/selector-exchange`, undefined, null)).statusCode,
+        401,
+    )
+    assert.equal(
+        (await portalRequest("GET", `/api/portal/accounts/${owned.account.id}/selector-exchange`, undefined, other.cookie)).statusCode,
+        403,
+    )
+    assert.equal(
+        (await portalRequest("GET", `/api/portal/accounts/${unbound.account.id}/selector-exchange`, undefined, owner.cookie)).statusCode,
+        404,
+    )
+
+    const optionsResp = await portalRequest(
+        "GET",
+        `/api/portal/accounts/${owned.account.id}/selector-exchange`,
+        undefined,
+        owner.cookie,
+    )
+    assert.equal(optionsResp.statusCode, 200, optionsResp.payload)
+    const options = responseJson(optionsResp)
+    assert.equal(options.tickets.length, 4)
+    assert.equal(options.tickets.find(t => t.itemId === 999002).count, 1)
+    assert.equal(options.tickets.find(t => t.itemId === 999010).count, 1)
+    assert.equal(options.tickets.find(t => t.itemId === 990007).count, 0)
+    assert.ok(options.characters.length >= 400, `expected full gacha pool, got ${options.characters.length}`)
+    assert.equal(options.characters.some(c => c.id === 700001), false, "assist NPC must not be selectable")
+
+    const ownedMap = getPlayerCharactersSync(owned.player.id)
+    const targetNew = options.characters.find(c => c.rarity === 5 && !ownedMap[c.id])
+    assert.ok(targetNew, "expected an unowned 5-star gacha character")
+    assert.equal(targetNew.owned, false)
+
+    // Forbidden & invalid inputs
+    const forbidden = await portalRequest("POST", "/api/portal/accounts/redeem-selector-ticket", {
+        gameAccountId: owned.account.id,
+        ticketItemId: 999002,
+        characterId: targetNew.id,
+    }, other.cookie)
+    assert.equal(forbidden.statusCode, 403)
+
+    const invalidTicket = await portalRequest("POST", "/api/portal/accounts/redeem-selector-ticket", {
+        gameAccountId: owned.account.id,
+        ticketItemId: 999001,
+        characterId: targetNew.id,
+    }, owner.cookie)
+    assert.equal(invalidTicket.statusCode, 400)
+    assert.equal(responseJson(invalidTicket).code, "INVALID_TICKET")
+
+    const invalidNpc = await portalRequest("POST", "/api/portal/accounts/redeem-selector-ticket", {
+        gameAccountId: owned.account.id,
+        ticketItemId: 999002,
+        characterId: 700001,
+    }, owner.cookie)
+    assert.equal(invalidNpc.statusCode, 400)
+    assert.equal(responseJson(invalidNpc).code, "INVALID_CHARACTER")
+
+    const noStock = await portalRequest("POST", "/api/portal/accounts/redeem-selector-ticket", {
+        gameAccountId: owned.account.id,
+        ticketItemId: 990007,
+        characterId: targetNew.id,
+    }, owner.cookie)
+    assert.equal(noStock.statusCode, 409)
+    assert.equal(responseJson(noStock).code, "INSUFFICIENT_TICKET")
+
+    // Active co-op room blocks redemption with 409
+    const room = createRoom(1, 1001001, owned.player.id, ownedViewerId, 1, 0, 101)
+    addRoomMember(room.room_number, { nodeSessionId: "embedded", viewerId: ownedViewerId })
+    try {
+        const roomBlocked = await portalRequest("POST", "/api/portal/accounts/redeem-selector-ticket", {
+            gameAccountId: owned.account.id,
+            ticketItemId: 999002,
+            characterId: targetNew.id,
+        }, owner.cookie)
+        assert.equal(roomBlocked.statusCode, 409, roomBlocked.payload)
+        assert.equal(responseJson(roomBlocked).code, "ACTIVE_MULTI_ROOM")
+    } finally {
+        disbandRoom(room.room_number)
+    }
+
+    // Redeem unowned 5-star character using 999002
+    const redeemNew = await portalRequest("POST", "/api/portal/accounts/redeem-selector-ticket", {
+        gameAccountId: owned.account.id,
+        ticketItemId: 999002,
+        characterId: targetNew.id,
+    }, owner.cookie)
+    assert.equal(redeemNew.statusCode, 200, redeemNew.payload)
+    const redeemNewJson = responseJson(redeemNew)
+    assert.equal(redeemNewJson.ok, true)
+    assert.equal(redeemNewJson.ticketItemId, 999002)
+    assert.equal(redeemNewJson.ticketCountAfter, 0)
+    assert.equal(redeemNewJson.character.id, targetNew.id)
+    assert.equal(redeemNewJson.isNew, true)
+    assert.equal(redeemNewJson.compensationItem, null)
+    assert.equal(getPlayerItemSync(owned.player.id, 999002), 0)
+    assert.ok(getPlayerCharacterSync(owned.player.id, targetNew.id), "redeemed character must exist in save")
+
+    // Reusing depleted 999002 is rejected 409
+    const depleted = await portalRequest("POST", "/api/portal/accounts/redeem-selector-ticket", {
+        gameAccountId: owned.account.id,
+        ticketItemId: 999002,
+        characterId: targetNew.id,
+    }, owner.cookie)
+    assert.equal(depleted.statusCode, 409)
+    assert.equal(responseJson(depleted).code, "INSUFFICIENT_TICKET")
+
+    // Redeem the SAME (now owned) character using 999010 -> duplicate handling
+    const charBeforeDup = getPlayerCharacterSync(owned.player.id, targetNew.id)
+    const redeemDup = await portalRequest("POST", "/api/portal/accounts/redeem-selector-ticket", {
+        gameAccountId: owned.account.id,
+        ticketItemId: 999010,
+        characterId: targetNew.id,
+    }, owner.cookie)
+    assert.equal(redeemDup.statusCode, 200, redeemDup.payload)
+    const redeemDupJson = responseJson(redeemDup)
+    assert.equal(redeemDupJson.ok, true)
+    assert.equal(redeemDupJson.ticketItemId, 999010)
+    assert.equal(redeemDupJson.ticketCountAfter, 0)
+    assert.equal(redeemDupJson.isNew, false)
+    assert.equal(getPlayerItemSync(owned.player.id, 999010), 0)
+    const charAfterDup = getPlayerCharacterSync(owned.player.id, targetNew.id)
+    assert.ok(
+        charAfterDup.entryCount > charBeforeDup.entryCount || redeemDupJson.compensationItem !== null,
+        "duplicate character should advance entryCount or yield compensation item",
+    )
+
+    // Audit records exist for both redemptions
+    const audits = getDb().prepare(
+        "SELECT detail FROM web_account_audit WHERE web_user_id = ? AND game_account_id = ? AND action = 'redeem_selector_ticket' ORDER BY id ASC",
+    ).all(owner.user.id, owned.account.id)
+    assert.equal(audits.length, 2)
+    assert.equal(audits[0].detail, `ticket=999002;character=${targetNew.id};is_new=1`)
+    assert.equal(audits[1].detail, `ticket=999010;character=${targetNew.id};is_new=0`)
+
+    // Overview ticket count is now 0
+    const overviewAfter = await portalRequest("GET", "/api/portal/overview", undefined, owner.cookie)
+    assert.equal(
+        responseJson(overviewAfter).accounts.find(a => a.gameAccountId === owned.account.id).selectorTicketCount,
+        0,
+    )
 })

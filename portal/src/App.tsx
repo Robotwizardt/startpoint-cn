@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import logoUrl from "./assets/logo.png"
 import {
     ApiError,
@@ -8,6 +8,8 @@ import {
     type PortalAccount,
     type PortalDevice,
     type PortalOverview,
+    type PortalSelectorCharacterOption,
+    type PortalSelectorExchangeOptions,
 } from "./api"
 
 type Notify = (kind: "success" | "error", message: string) => void
@@ -70,6 +72,7 @@ export default function App() {
     const [loggingOut, setLoggingOut] = useState(false)
     const [bindMode, setBindMode] = useState<BindMode | null>(null)
     const [deletingAccount, setDeletingAccount] = useState<PortalAccount | null>(null)
+    const [selectorAccount, setSelectorAccount] = useState<PortalAccount | null>(null)
     const [toast, setToast] = useState<ToastState | null>(null)
     const toastCounter = useRef(0)
 
@@ -215,6 +218,7 @@ export default function App() {
                                                 onRefresh={refresh}
                                                 onUnauthorized={handleUnauthorized}
                                                 onRequestDelete={setDeletingAccount}
+                                                onRequestSelector={setSelectorAccount}
                                             />
                                         ))}
                                     </div>
@@ -279,6 +283,19 @@ export default function App() {
                     }}
                     onUnauthorized={() => {
                         setDeletingAccount(null)
+                        handleUnauthorized()
+                    }}
+                />
+            )}
+
+            {selectorAccount !== null && overview !== null && (
+                <SelectorExchangeModal
+                    account={selectorAccount}
+                    notify={notify}
+                    onClose={() => setSelectorAccount(null)}
+                    onRedeemed={refresh}
+                    onUnauthorized={() => {
+                        setSelectorAccount(null)
                         handleUnauthorized()
                     }}
                 />
@@ -468,10 +485,11 @@ function InlineRename({ value, placeholder, ariaLabel, onSave }: {
     )
 }
 
-function AccountCard({ account, devices, notify, onRefresh, onUnauthorized, onRequestDelete }: SharedCardProps & {
+function AccountCard({ account, devices, notify, onRefresh, onUnauthorized, onRequestDelete, onRequestSelector }: SharedCardProps & {
     account: PortalAccount
     devices: PortalDevice[]
     onRequestDelete: (account: PortalAccount) => void
+    onRequestSelector: (account: PortalAccount) => void
 }) {
     const [confirming, setConfirming] = useState(false)
     const [confirmingSkip, setConfirmingSkip] = useState(false)
@@ -565,6 +583,19 @@ function AccountCard({ account, devices, notify, onRefresh, onUnauthorized, onRe
                 <div className="meta-item"><dt>存档编号</dt><dd>#{account.gameAccountId}</dd></div>
             </dl>
             <div className="card-actions">
+                <button
+                    type="button"
+                    className={`btn btn-sm${account.selectorTicketCount > 0 ? " btn-primary" : ""}`}
+                    onClick={() => {
+                        setConfirming(false)
+                        setConfirmingSkip(false)
+                        onRequestSelector(account)
+                    }}
+                    disabled={unbinding || skippingStories || confirming || confirmingSkip || account.isInActiveRoom}
+                    title={account.isInActiveRoom ? "共斗房间中不可操作" : undefined}
+                >
+                    {account.selectorTicketCount > 0 ? `自选券兑换 (${account.selectorTicketCount})` : "自选券兑换"}
+                </button>
                 <button
                     type="button"
                     className="btn btn-sm btn-primary"
@@ -1109,6 +1140,370 @@ function DeleteAccountModal({ account, notify, onClose, onDeleted, onUnauthorize
                         </button>
                     </div>
                 </form>
+            </div>
+        </div>
+    )
+}
+
+const ELEMENT_META: readonly { id: number; label: string; tone: string }[] = [
+    { id: 0, label: "火", tone: "fire" },
+    { id: 1, label: "水", tone: "water" },
+    { id: 2, label: "雷", tone: "thunder" },
+    { id: 3, label: "风", tone: "wind" },
+    { id: 4, label: "光", tone: "light" },
+    { id: 5, label: "暗", tone: "dark" },
+]
+
+const ELEMENT_BY_ID = new Map(ELEMENT_META.map(item => [item.id, item]))
+
+function SelectorExchangeModal({ account, notify, onClose, onRedeemed, onUnauthorized }: {
+    account: PortalAccount
+    notify: Notify
+    onClose: () => void
+    onRedeemed: () => Promise<void>
+    onUnauthorized: () => void
+}) {
+    const [data, setData] = useState<PortalSelectorExchangeOptions | null>(null)
+    const [loading, setLoading] = useState(true)
+    const [loadError, setLoadError] = useState<string | null>(null)
+    const [selectedTicketId, setSelectedTicketId] = useState<number | null>(null)
+    const [selectedCharacterId, setSelectedCharacterId] = useState<number | null>(null)
+    const [query, setQuery] = useState("")
+    const [elementFilter, setElementFilter] = useState<number | null>(null)
+    const [rarityFilter, setRarityFilter] = useState<number | null>(null)
+    const [limitedOnly, setLimitedOnly] = useState(false)
+    const [unownedOnly, setUnownedOnly] = useState(false)
+    const [redeeming, setRedeeming] = useState(false)
+    const [actionError, setActionError] = useState<string | null>(null)
+
+    useEffect(() => {
+        let cancelled = false
+        setLoading(true)
+        setLoadError(null)
+        void portalApi.getSelectorExchange(account.gameAccountId)
+            .then(result => {
+                if (cancelled) return
+                setData(result)
+                const firstAvailable = result.tickets.find(t => t.count > 0) ?? result.tickets[0] ?? null
+                setSelectedTicketId(firstAvailable ? firstAvailable.itemId : null)
+            })
+            .catch(err => {
+                if (cancelled) return
+                if (err instanceof ApiError && err.status === 401) {
+                    onUnauthorized()
+                    return
+                }
+                setLoadError(describeError(err))
+            })
+            .finally(() => {
+                if (!cancelled) setLoading(false)
+            })
+        return () => { cancelled = true }
+    }, [account.gameAccountId, onUnauthorized])
+
+    useEffect(() => {
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === "Escape" && !redeeming) onClose()
+        }
+        window.addEventListener("keydown", onKeyDown)
+        return () => window.removeEventListener("keydown", onKeyDown)
+    }, [redeeming, onClose])
+
+    const activeTicket = useMemo(() => {
+        if (!data || selectedTicketId === null) return null
+        return data.tickets.find(t => t.itemId === selectedTicketId) ?? null
+    }, [data, selectedTicketId])
+
+    const totalTicketCount = useMemo(
+        () => (data ? data.tickets.reduce((sum, ticket) => sum + ticket.count, 0) : 0),
+        [data],
+    )
+
+    const filteredCharacters = useMemo(() => {
+        if (!data) return []
+        const needle = query.trim().toLowerCase()
+        return data.characters.filter(character => {
+            if (elementFilter !== null && character.element !== elementFilter) return false
+            if (rarityFilter !== null && character.rarity !== rarityFilter) return false
+            if (limitedOnly && !character.isLimited) return false
+            if (unownedOnly && character.owned) return false
+            if (needle.length > 0) {
+                const hay = `${character.name} ${character.title} ${character.id}`.toLowerCase()
+                if (!hay.includes(needle)) return false
+            }
+            return true
+        })
+    }, [data, elementFilter, rarityFilter, limitedOnly, unownedOnly, query])
+
+    const selectedCharacter: PortalSelectorCharacterOption | null = useMemo(() => {
+        if (!data || selectedCharacterId === null) return null
+        return data.characters.find(c => c.id === selectedCharacterId) ?? null
+    }, [data, selectedCharacterId])
+
+    const canRedeem = Boolean(
+        data
+        && !data.isInActiveRoom
+        && activeTicket
+        && activeTicket.count > 0
+        && selectedCharacter
+        && !redeeming,
+    )
+
+    const handleRedeem = async () => {
+        if (!data || !activeTicket || !selectedCharacter || !canRedeem) return
+        setActionError(null)
+        setRedeeming(true)
+        try {
+            const result = await portalApi.redeemSelectorTicket(
+                account.gameAccountId,
+                activeTicket.itemId,
+                selectedCharacter.id,
+            )
+            setData(previous => {
+                if (!previous) return previous
+                const nextTickets = previous.tickets.map(ticket => (
+                    ticket.itemId === result.ticketItemId
+                        ? { ...ticket, count: result.ticketCountAfter }
+                        : ticket
+                ))
+                const nextCharacters = previous.characters.map(character => (
+                    character.id === result.character.id
+                        ? { ...character, owned: true }
+                        : character
+                ))
+                return { ...previous, tickets: nextTickets, characters: nextCharacters }
+            })
+            if (result.ticketCountAfter <= 0 && data) {
+                const nextAvailable = data.tickets.find(
+                    ticket => ticket.itemId !== result.ticketItemId && ticket.count > 0,
+                )
+                if (nextAvailable) setSelectedTicketId(nextAvailable.itemId)
+            }
+            setSelectedCharacterId(null)
+            const charLabel = result.character.title
+                ? `★${result.character.rarity} ${result.character.name}（${result.character.title}）`
+                : `★${result.character.rarity} ${result.character.name}`
+            const dupSuffix = result.isNew
+                ? ""
+                : result.compensationItem
+                    ? `（已拥有，补偿 ${result.compensationItem.name} ×${result.compensationItem.amount}）`
+                    : "（已拥有，已按重复角色处理）"
+            notify("success", `已消耗「${result.ticketName}」兑换 ${charLabel}${dupSuffix}，大退重开游戏客户端生效`)
+            await onRedeemed()
+        } catch (err) {
+            if (err instanceof ApiError && err.status === 401) {
+                onUnauthorized()
+                return
+            }
+            setActionError(describeError(err))
+        } finally {
+            setRedeeming(false)
+        }
+    }
+
+    return (
+        <div
+            className="modal-backdrop"
+            role="presentation"
+            onMouseDown={event => {
+                if (event.target === event.currentTarget && !redeeming) onClose()
+            }}
+        >
+            <div className="modal modal-selector" role="dialog" aria-modal="true" aria-labelledby="selector-modal-title">
+                <div className="modal-head">
+                    <h2 id="selector-modal-title" className="modal-title">
+                        自选券兑换 · {friendlyAccountName(account)}
+                    </h2>
+                    <button
+                        type="button"
+                        className="icon-btn"
+                        aria-label="关闭"
+                        onClick={onClose}
+                        disabled={redeeming}
+                    >
+                        ×
+                    </button>
+                </div>
+
+                {loading ? (
+                    <div className="selector-state">加载自选券与角色目录中…</div>
+                ) : loadError ? (
+                    <p className="form-error" role="alert">{loadError}</p>
+                ) : data ? (
+                    <>
+                        <div className="selector-tickets" role="radiogroup" aria-label="选择要消耗的自选券">
+                            {data.tickets.map(ticket => {
+                                const selected = selectedTicketId === ticket.itemId
+                                return (
+                                    <button
+                                        key={ticket.itemId}
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={selected}
+                                        className={`ticket-pill${selected ? " active" : ""}${ticket.count === 0 ? " empty-ticket" : ""}`}
+                                        disabled={redeeming || ticket.count === 0}
+                                        onClick={() => {
+                                            setSelectedTicketId(ticket.itemId)
+                                            setActionError(null)
+                                        }}
+                                    >
+                                        <span className="ticket-pill-name">{ticket.name}</span>
+                                        <span className="ticket-pill-count">×{ticket.count}</span>
+                                    </button>
+                                )
+                            })}
+                        </div>
+
+                        {data.isInActiveRoom && (
+                            <p className="form-error" role="alert">该存档正在共斗房间中，请先退出房间后再兑换</p>
+                        )}
+                        {!data.isInActiveRoom && totalTicketCount === 0 && (
+                            <p className="bind-hint">当前存档背包暂无可用角色自选券（请先在游戏邮箱领取后刷新）。</p>
+                        )}
+
+                        <div className="selector-filters">
+                            <input
+                                type="search"
+                                className="selector-search"
+                                value={query}
+                                onChange={event => setQuery(event.target.value)}
+                                placeholder="搜索角色名、称号或编号…"
+                                aria-label="搜索角色"
+                                disabled={redeeming}
+                            />
+                            <div className="filter-row">
+                                <div className="filter-group" role="group" aria-label="属性筛选">
+                                    <button
+                                        type="button"
+                                        className={`filter-chip${elementFilter === null ? " active" : ""}`}
+                                        onClick={() => setElementFilter(null)}
+                                    >
+                                        全属性
+                                    </button>
+                                    {ELEMENT_META.map(elem => (
+                                        <button
+                                            key={elem.id}
+                                            type="button"
+                                            className={`filter-chip elem-chip-${elem.tone}${elementFilter === elem.id ? " active" : ""}`}
+                                            onClick={() => setElementFilter(cur => (cur === elem.id ? null : elem.id))}
+                                        >
+                                            {elem.label}
+                                        </button>
+                                    ))}
+                                </div>
+                                <div className="filter-group" role="group" aria-label="星级与范围筛选">
+                                    {([null, 5, 4, 3] as const).map(rarity => (
+                                        <button
+                                            key={rarity === null ? "all" : rarity}
+                                            type="button"
+                                            className={`filter-chip${rarityFilter === rarity ? " active" : ""}`}
+                                            onClick={() => setRarityFilter(rarity)}
+                                        >
+                                            {rarity === null ? "全星级" : `★${rarity}`}
+                                        </button>
+                                    ))}
+                                    <button
+                                        type="button"
+                                        className={`filter-chip${limitedOnly ? " active" : ""}`}
+                                        onClick={() => setLimitedOnly(value => !value)}
+                                    >
+                                        限定
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className={`filter-chip${unownedOnly ? " active" : ""}`}
+                                        onClick={() => setUnownedOnly(value => !value)}
+                                    >
+                                        未拥有
+                                    </button>
+                                </div>
+                                <span className="selector-count">{filteredCharacters.length} / {data.characters.length}</span>
+                            </div>
+                        </div>
+
+                        <div className="selector-grid" role="listbox" aria-label="可选角色列表">
+                            {filteredCharacters.length === 0 ? (
+                                <div className="selector-state">没有匹配的角色</div>
+                            ) : (
+                                filteredCharacters.map(character => {
+                                    const elem = ELEMENT_BY_ID.get(character.element)
+                                    const isSelected = selectedCharacterId === character.id
+                                    return (
+                                        <button
+                                            key={character.id}
+                                            type="button"
+                                            role="option"
+                                            aria-selected={isSelected}
+                                            className={`char-option${isSelected ? " selected" : ""}${character.owned ? " owned" : ""}`}
+                                            disabled={redeeming}
+                                            onClick={() => {
+                                                setSelectedCharacterId(cur => (cur === character.id ? null : character.id))
+                                                setActionError(null)
+                                            }}
+                                        >
+                                            <div className="char-option-top">
+                                                <span className={`elem-tag elem-${elem?.tone ?? "dark"}`}>
+                                                    {elem?.label ?? "?"}
+                                                </span>
+                                                <span className={`rarity-tag rarity-${character.rarity}`}>
+                                                    ★{character.rarity}
+                                                </span>
+                                                {character.isLimited && <span className="char-flag char-flag-limited">限定</span>}
+                                                {character.owned && <span className="char-flag char-flag-owned">已拥有</span>}
+                                            </div>
+                                            <div className="char-option-name">{character.name}</div>
+                                            <div className="char-option-sub">
+                                                <span className="char-option-title">{character.title || "\u00a0"}</span>
+                                                <span className="char-option-id">#{character.id}</span>
+                                            </div>
+                                        </button>
+                                    )
+                                })
+                            )}
+                        </div>
+
+                        {actionError && <p className="form-error" role="alert">{actionError}</p>}
+
+                        <div className="selector-footer">
+                            <div className="selector-summary">
+                                {selectedCharacter && activeTicket && activeTicket.count > 0 ? (
+                                    <>
+                                        <span>
+                                            消耗 1 张 <strong>{activeTicket.name}</strong> →{" "}
+                                            <strong>★{selectedCharacter.rarity} {selectedCharacter.name}</strong>
+                                            {selectedCharacter.title ? `（${selectedCharacter.title}）` : ""}
+                                        </span>
+                                        {selectedCharacter.owned && (
+                                            <span className="selector-dup-warn">已拥有该角色，将按重复角色规则突破/补偿</span>
+                                        )}
+                                    </>
+                                ) : (
+                                    <span className="selector-placeholder">
+                                        {totalTicketCount === 0 ? "暂无可用自选券" : "请选择要兑换的角色"}
+                                    </span>
+                                )}
+                            </div>
+                            <div className="modal-actions">
+                                <button
+                                    type="button"
+                                    className="btn btn-ghost"
+                                    onClick={onClose}
+                                    disabled={redeeming}
+                                >
+                                    关闭
+                                </button>
+                                <button
+                                    type="button"
+                                    className="btn btn-primary"
+                                    onClick={() => void handleRedeem()}
+                                    disabled={!canRedeem}
+                                >
+                                    {redeeming ? "兑换中…" : "确认兑换"}
+                                </button>
+                            </div>
+                        </div>
+                    </>
+                ) : null}
             </div>
         </div>
     )

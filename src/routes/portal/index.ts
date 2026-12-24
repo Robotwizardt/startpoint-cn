@@ -35,6 +35,10 @@ import {
     unbindDevice,
     unbindGameAccount,
 } from "../../lib/portal/service"
+import {
+    getSelectorExchangeOptions,
+    redeemCharacterSelectorTicket,
+} from "../../lib/portal/selector-exchange"
 import { createRateLimiter, type RateLimiter, rateLimitRule } from "../../lib/rate-limit"
 import { getRealNowMs } from "../../runtime/time/game-time"
 
@@ -291,6 +295,34 @@ const portalApiPlugin = async (fastify: FastifyInstance) => {
         const result = skipOwnedCharacterStories({
             webUserId: portalUser.webUserId,
             gameAccountId,
+        })
+        return reply.status(200).send({ ok: true, ...result })
+    })
+
+    fastify.get("/accounts/:gameAccountId/selector-exchange", async (request, reply) => {
+        const portalUser = requirePortalUser(request, reply)
+        if (!portalUser) return
+        const params = request.params as { gameAccountId?: unknown }
+        const gameAccountId = requirePositiveInt(params.gameAccountId, "INVALID_ACCOUNT", "无效的存档编号")
+        const result = getSelectorExchangeOptions({
+            webUserId: portalUser.webUserId,
+            gameAccountId,
+        })
+        return reply.status(200).send(result)
+    })
+
+    fastify.post("/accounts/redeem-selector-ticket", { preHandler: rateLimitPreHandler(bindLimiter) }, async (request, reply) => {
+        const portalUser = requirePortalUser(request, reply)
+        if (!portalUser) return
+        const body = bodyOf(request)
+        const gameAccountId = requirePositiveInt(body.gameAccountId, "INVALID_ACCOUNT", "无效的存档编号")
+        const ticketItemId = requirePositiveInt(body.ticketItemId, "INVALID_TICKET", "无效的自选券类型")
+        const characterId = requirePositiveInt(body.characterId, "INVALID_CHARACTER", "无效的角色编号")
+        const result = redeemCharacterSelectorTicket({
+            webUserId: portalUser.webUserId,
+            gameAccountId,
+            ticketItemId,
+            characterId,
         })
         return reply.status(200).send({ ok: true, ...result })
     })

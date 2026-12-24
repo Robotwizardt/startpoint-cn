@@ -1,9 +1,18 @@
 import { getDb } from "../db"
+import { getPlayerItemsByIdsSync } from "./item"
 import { getPlayerSync } from "./player"
 import { getViewerIdSync } from "./session"
 import { resolvePlayerIdSync } from "../activeAccount"
 import { getRankDegree } from "../../lib/stamina"
 import { isRoomViewerMember, listActiveRooms } from "../../multi/room/manager"
+
+/** 玩家门户可消耗的角色自选券白名单（CN 1.4.54） */
+export const PORTAL_CHARACTER_SELECTOR_TICKET_IDS: readonly number[] = Object.freeze([
+    999002, // 特别角色自选券
+    999010, // 新手限定角色自选券
+    999009, // 【赠礼】角色交换券
+    990007, // 新手冲刺自选券
+])
 
 export interface WebUserRow {
     id: number
@@ -71,6 +80,7 @@ export interface WebUserOverviewAccount {
     activeDeviceId: number | null
     label: string | null
     isInActiveRoom: boolean
+    selectorTicketCount: number
 }
 
 export interface WebUserOverviewDevice {
@@ -442,6 +452,14 @@ export function listWebUserOverviewSync(webUserId: number): {
         const viewerId = getViewerIdSync(row.game_account_id)
         const isInActiveRoom = viewerId > 0
             && activeRooms.some((room) => isRoomViewerMember(room, viewerId))
+        const ticketBalances = playerId !== null
+            ? getPlayerItemsByIdsSync(playerId, PORTAL_CHARACTER_SELECTOR_TICKET_IDS)
+            : {}
+        let selectorTicketCount = 0
+        for (const ticketId of PORTAL_CHARACTER_SELECTOR_TICKET_IDS) {
+            const amount = ticketBalances[String(ticketId)] ?? 0
+            if (amount > 0) selectorTicketCount += amount
+        }
         return {
             gameAccountId: row.game_account_id,
             playerId,
@@ -454,6 +472,7 @@ export function listWebUserOverviewSync(webUserId: number): {
             activeDeviceId: row.active_device_id,
             label: row.label ?? null,
             isInActiveRoom,
+            selectorTicketCount,
         }
     })
     const deviceRows = listWebUserDevicesByUserIdSync(webUserId)

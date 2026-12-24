@@ -27,6 +27,52 @@ export interface PortalAccount {
     activeDeviceId: number | null
     label: string | null
     isInActiveRoom: boolean
+    selectorTicketCount: number
+}
+
+export interface PortalSelectorTicketBalance {
+    itemId: number
+    name: string
+    count: number
+}
+
+export interface PortalSelectorCharacterOption {
+    id: number
+    name: string
+    title: string
+    rarity: number
+    element: number
+    isLimited: boolean
+    owned: boolean
+}
+
+export interface PortalSelectorExchangeOptions {
+    gameAccountId: number
+    playerId: number
+    isInActiveRoom: boolean
+    tickets: PortalSelectorTicketBalance[]
+    characters: PortalSelectorCharacterOption[]
+}
+
+export interface PortalRedeemSelectorTicketResult {
+    ok: true
+    gameAccountId: number
+    ticketItemId: number
+    ticketName: string
+    ticketCountAfter: number
+    character: {
+        id: number
+        name: string
+        title: string
+        rarity: number
+        element: number
+    }
+    isNew: boolean
+    compensationItem: {
+        itemId: number
+        name: string
+        amount: number
+    } | null
 }
 
 export interface PortalDevice {
@@ -118,7 +164,13 @@ export function describeError(error: unknown): string {
     if (error instanceof ApiError) {
         switch (error.code) {
             case "ACTIVE_MULTI_ROOM":
-                return "存档正在共斗房间中，请先退出房间后再切换"
+                return "存档正在共斗房间中，请先退出房间后再操作"
+            case "INSUFFICIENT_TICKET":
+                return error.message || "该自选券余额不足"
+            case "INVALID_TICKET":
+                return "不支持的自选券类型"
+            case "INVALID_CHARACTER":
+                return "目标角色不在可兑换范围内"
             case "CODE_RATE_LIMITED":
                 return "验证码请求过于频繁，请稍后再试"
             case "RATE_LIMITED":
@@ -220,4 +272,11 @@ export const portalApi = {
         method: "POST",
         body: { gameAccountId },
     }),
+    getSelectorExchange: (gameAccountId: number) =>
+        request<PortalSelectorExchangeOptions>(`/accounts/${gameAccountId}/selector-exchange`),
+    redeemSelectorTicket: (gameAccountId: number, ticketItemId: number, characterId: number) =>
+        request<PortalRedeemSelectorTicketResult>("/accounts/redeem-selector-ticket", {
+            method: "POST",
+            body: { gameAccountId, ticketItemId, characterId },
+        }),
 }
