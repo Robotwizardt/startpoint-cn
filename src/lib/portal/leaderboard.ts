@@ -1,0 +1,636 @@
+import { getDb } from "../../data/db"
+import { resolvePlayerIdSync } from "../../data/activeAccount"
+import { playerOwnsCharacterSync } from "../../data/domains/character"
+import { getPlayerEquipmentListSync } from "../../data/domains/equipment"
+import { getPlayerItemsSync } from "../../data/domains/item"
+import { getPlayerPartyLoadoutSync, updatePlayerPartySync } from "../../data/domains/party"
+import { getPlayerSync } from "../../data/domains/player"
+import {
+    getWebUserAccountByGameAccountIdSync,
+    insertWebAccountAuditSync,
+} from "../../data/domains/portal"
+import {
+    getPlayerQuestBestPartySync,
+    getQuestLeaderboardCountsSync,
+    listQuestLeaderboardRowsSync,
+} from "../../data/domains/quest-leaderboard"
+import {
+    getContentSnapshot,
+    type ReadonlyContentRepository,
+} from "../../content/runtime/content-snapshot"
+import { getRealNowMs } from "../../runtime/time/game-time"
+import { PartyCategory, type PlayerParty } from "../../data/types"
+import { getCharacterFacts, getCharacterTextFacts } from "../character-content"
+import { bumpEconomyGenerationForPlayer } from "../economy-response-cache"
+import { getEquipmentLookupSync } from "../equipment-content"
+import { getItemLookupSync } from "../item-content"
+import { validatePartyLoadouts } from "../party-loadout-validation"
+import { refreshMainPartyLeaderSync } from "../profile-favorite-party"
+import { getRankingEventEntries } from "../ranking-reward"
+import {
+    getGlobalPartyId,
+    isPartyCategory,
+    isPartyGroupAllowedForCategory,
+} from "../special-event-parties"
+import { getRankDegree } from "../stamina"
+import { QuestCategory } from "../types"
+import { PortalError, isAccountInActiveMultiRoom } from "./service"
+
+export type LeaderboardGroupKey = "ranking_event" | "challenge_dungeon"
+
+export interface PortalLeaderboardQuestMeta {
+    readonly section: number
+    readonly questId: number
+    readonly group: LeaderboardGroupKey
+    readonly subGroup: string
+    readonly name: string
+    readonly eventId: number | null
+    readonly element: number | null
+    readonly entryCount: number
+    readonly snapshotCount: number
+}
+
+export interface PortalLeaderboardGroup {
+    readonly key: LeaderboardGroupKey
+    readonly label: string
+    readonly quests: readonly PortalLeaderboardQuestMeta[]
+}
+
+export interface PortalLeaderboardCatalog {
+    readonly groups: readonly PortalLeaderboardGroup[]
+}
+
+export interface PortalLeaderboardCharacterSlot {
+    readonly id: number
+    readonly name: string
+    readonly title: string
+    readonly rarity: number
+    readonly element: number
+}
+
+export interface PortalLeaderboardEquipmentSlot {
+    readonly id: number
+    readonly name: string
+    readonly rarity: string
+    readonly category: string
+}
+
+export interface PortalLeaderboardParty {
+    readonly characters: readonly (PortalLeaderboardCharacterSlot | null)[]
+    readonly unisonCharacters: readonly (PortalLeaderboardCharacterSlot | null)[]
+    readonly equipments: readonly (PortalLeaderboardEquipmentSlot | null)[]
+    readonly abilitySouls: readonly (PortalLeaderboardEquipmentSlot | null)[]
+}
+
+export interface PortalLeaderboardEntry {
+    readonly rank: number
+    readonly playerId: number
+    readonly playerName: string
+    readonly rankLevel: number
+    readonly elapsedTimeMs: number
+    readonly score: number
+    readonly clearRank: number | null
+    readonly leader: PortalLeaderboardCharacterSlot | null
+    readonly hasPartySnapshot: boolean
+    readonly snapshotElapsedTimeMs: number | null
+    readonly recordedAt: string | null
+    readonly party: PortalLeaderboardParty | null
+}
+
+export interface PortalLeaderboardDetail {
+    readonly quest: PortalLeaderboardQuestMeta
+    readonly entries: readonly PortalLeaderboardEntry[]
+}
+
+export type PortalCopyPartyMissingKind = "character" | "unison" | "equipment" | "ability_soul"
+export type PortalCopyPartyMissingReason = "not_owned" | "duplicate" | "shortage"
+
+export interface PortalCopyPartyMissingItem {
+    readonly kind: PortalCopyPartyMissingKind
+    readonly slot: number
+    readonly id: number
+    readonly name: string
+    readonly reason: PortalCopyPartyMissingReason
+}
+
+export interface PortalCopyLeaderboardPartyResult {
+    readonly gameAccountId: number
+    readonly section: number
+    readonly questId: number
+    readonly sourcePlayerId: number
+    readonly partyCategory: PartyCategory
+    readonly groupId: number
+    readonly slot: number
+    readonly globalPartyId: number
+    readonly partyName: string
+    readonly copied: {
+        readonly characters: number
+        readonly unisonCharacters: number
+        readonly equipments: number
+        readonly abilitySouls: number
+    }
+    readonly missing: readonly PortalCopyPartyMissingItem[]
+    readonly allOwned: boolean
+}
+
+interface RawEventActivityRow {
+    readonly eventId?: unknown
+    readonly family?: unknown
+    readonly name?: unknown
+    readonly startTime?: unknown
+}
+
+interface StaticQuestDefinition {
+    readonly section: number
+    readonly questId: number
+    readonly group: LeaderboardGroupKey
+    readonly subGroup: string
+    readonly name: string
+    readonly eventId: number | null
+    readonly element: number | null
+}
+
+interface StaticLeaderboardCatalog {
+    readonly list: readonly StaticQuestDefinition[]
+    readonly byKey: ReadonlyMap<string, StaticQuestDefinition>
+}
+
+const DEFAULT_LEADERBOARD_LIMIT = 50
+const MAX_LEADERBOARD_LIMIT = 100
+const PRIORITY_RANKING_EVENT_ID = 3 // 旋风试炼
+
+const catalogByRepository = new WeakMap<ReadonlyContentRepository, StaticLeaderboardCatalog>()
+
+function questKey(section: number, questId: number): string {
+    return `${section}:${questId}`
+}
+
+function resolveChallengeSubGroup(questId: number): string {
+    if (questId === 1001) return "深层门"
+    if (questId >= 1002 && questId <= 1019) return "深层域"
+    if (questId >= 1020 && questId <= 1040) return "临境域"
+    if (questId >= 2001 && questId <= 2006) return "宝物域"
+    return "摇曳的迷宫"
+}
+
+function buildStaticCatalog(repository: ReadonlyContentRepository): StaticLeaderboardCatalog {
+    const eventRows = repository.table<readonly RawEventActivityRow[]>("event_activity.json")
+    const rankingActivityById = new Map<number, { name: string; startTime: string }>()
+    for (const row of eventRows) {
+        if (row?.family !== "ranking_event") continue
+        if (typeof row.eventId !== "number" || !Number.isSafeInteger(row.eventId)) continue
+        const name = typeof row.name === "string" && row.name.trim() !== ""
+            ? row.name.trim()
+            : `试炼 #${row.eventId}`
+        const startTime = typeof row.startTime === "string" ? row.startTime : ""
+        rankingActivityById.set(row.eventId, { name, startTime })
+    }
+
+    const rankingEntries = getRankingEventEntries()
+        .map(entry => {
+            const activity = rankingActivityById.get(entry.eventId)
+            return {
+                eventId: entry.eventId,
+                questId: entry.questId,
+                name: activity?.name ?? `试炼 #${entry.eventId}`,
+                startTime: activity?.startTime ?? "",
+            }
+        })
+        .sort((a, b) => {
+            if (a.eventId === PRIORITY_RANKING_EVENT_ID) return -1
+            if (b.eventId === PRIORITY_RANKING_EVENT_ID) return 1
+            return b.startTime.localeCompare(a.startTime) || a.eventId - b.eventId
+        })
+
+    const rankingDefs: StaticQuestDefinition[] = rankingEntries.map(entry => ({
+        section: QuestCategory.RANKING_EVENT_SINGLE,
+        questId: entry.questId,
+        group: "ranking_event",
+        subGroup: entry.eventId === PRIORITY_RANKING_EVENT_ID ? "当前关注" : "历期试炼",
+        name: entry.name,
+        eventId: entry.eventId,
+        element: null,
+    }))
+
+    const challengeTable = repository.table<Record<string, { readonly element?: unknown }>>(
+        "challenge_dungeon_event_quest.json",
+    )
+    const questLookup = repository.table<Record<string, string>>("quest_lookup.json")
+    const challengeIds = Object.keys(challengeTable)
+        .map(id => Number(id))
+        .filter(id => Number.isSafeInteger(id) && id > 0)
+        .sort((a, b) => a - b)
+
+    const rawBaseNames = challengeIds.map(id => {
+        const rawName = questLookup[`${QuestCategory.CHALLENGE_DUNGEON_EVENT}_${id}`]
+        return typeof rawName === "string" && rawName.trim() !== ""
+            ? rawName.trim()
+            : `迷宫 #${id}`
+    })
+    const nameCounts = new Map<string, number>()
+    for (const name of rawBaseNames) {
+        nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1)
+    }
+
+    const challengeDefs: StaticQuestDefinition[] = challengeIds.map((questId, index) => {
+        const baseName = rawBaseNames[index]
+        const displayName = (nameCounts.get(baseName) ?? 0) > 1
+            ? `${baseName} (#${questId})`
+            : baseName
+        const rawElement = challengeTable[String(questId)]?.element
+        return {
+            section: QuestCategory.CHALLENGE_DUNGEON_EVENT,
+            questId,
+            group: "challenge_dungeon",
+            subGroup: resolveChallengeSubGroup(questId),
+            name: displayName,
+            eventId: null,
+            element: typeof rawElement === "number" && Number.isSafeInteger(rawElement)
+                ? rawElement
+                : null,
+        }
+    })
+
+    const list = Object.freeze([...rankingDefs, ...challengeDefs])
+    const byKey = new Map<string, StaticQuestDefinition>()
+    for (const def of list) byKey.set(questKey(def.section, def.questId), def)
+    return Object.freeze({ list, byKey })
+}
+
+function getStaticCatalog(
+    repository: ReadonlyContentRepository = getContentSnapshot().repository,
+): StaticLeaderboardCatalog {
+    const cached = catalogByRepository.get(repository)
+    if (cached !== undefined) return cached
+    const catalog = buildStaticCatalog(repository)
+    catalogByRepository.set(repository, catalog)
+    return catalog
+}
+
+function assertOwnedBoundAccount(webUserId: number, gameAccountId: number) {
+    if (!Number.isSafeInteger(gameAccountId) || gameAccountId <= 0) {
+        throw new PortalError(400, "INVALID_ACCOUNT", "无效的存档编号")
+    }
+    const bound = getWebUserAccountByGameAccountIdSync(gameAccountId)
+    if (!bound) {
+        throw new PortalError(404, "ACCOUNT_NOT_FOUND", "存档未绑定到当前门户用户")
+    }
+    if (bound.web_user_id !== webUserId) {
+        throw new PortalError(403, "ACCOUNT_FORBIDDEN", "无权操作该存档")
+    }
+    return bound
+}
+
+function requireQuestDefinition(section: number, questId: number): StaticQuestDefinition {
+    const def = getStaticCatalog().byKey.get(questKey(section, questId))
+    if (!def) {
+        throw new PortalError(400, "INVALID_QUEST", "该关卡不在排行榜开放范围内")
+    }
+    return def
+}
+
+function buildCharacterSlot(
+    id: number | null,
+    repository: ReadonlyContentRepository,
+): PortalLeaderboardCharacterSlot | null {
+    if (id === null || !Number.isSafeInteger(id) || id <= 0) return null
+    const facts = getCharacterFacts(repository).get(id)
+    const text = getCharacterTextFacts(repository).getNameTitle(id)
+    return {
+        id,
+        name: text.name,
+        title: text.title,
+        rarity: facts?.rarity ?? 0,
+        element: facts?.element ?? -1,
+    }
+}
+
+function buildEquipmentSlot(
+    id: number | null,
+    equipmentLookup: Readonly<Record<string, { readonly name: string; readonly rarity: string; readonly category: string }>>,
+    itemLookup: Readonly<Record<string, string>>,
+    isSoul: boolean,
+): PortalLeaderboardEquipmentSlot | null {
+    if (id === null || !Number.isSafeInteger(id) || id <= 0) return null
+    const entry = equipmentLookup[String(id)]
+    const itemName = isSoul ? itemLookup[String(id)] : undefined
+    return {
+        id,
+        name: itemName || entry?.name || (isSoul ? `魂珠 #${id}` : `装备 #${id}`),
+        rarity: entry?.rarity ?? "-",
+        category: entry?.category ?? "",
+    }
+}
+
+function buildCopiedPartyName(questName: string): string {
+    const clean = questName.replace(/\s+/g, " ").trim()
+    const base = `作业·${clean}`
+    return base.length > 16 ? base.slice(0, 16) : base
+}
+
+export function getPortalLeaderboardCatalog(): PortalLeaderboardCatalog {
+    const staticCatalog = getStaticCatalog()
+    const counts = getQuestLeaderboardCountsSync()
+
+    const rankingQuests: PortalLeaderboardQuestMeta[] = []
+    const challengeQuests: PortalLeaderboardQuestMeta[] = []
+
+    for (const def of staticCatalog.list) {
+        const count = counts.get(questKey(def.section, def.questId))
+        const meta: PortalLeaderboardQuestMeta = {
+            ...def,
+            entryCount: count?.total ?? 0,
+            snapshotCount: count?.withSnapshot ?? 0,
+        }
+        if (def.group === "ranking_event") rankingQuests.push(meta)
+        else challengeQuests.push(meta)
+    }
+
+    return {
+        groups: [
+            { key: "ranking_event", label: "试炼", quests: rankingQuests },
+            { key: "challenge_dungeon", label: "摇曳的迷宫", quests: challengeQuests },
+        ],
+    }
+}
+
+export function getPortalLeaderboardDetail(input: {
+    readonly section: number
+    readonly questId: number
+    readonly limit?: number
+}): PortalLeaderboardDetail {
+    const def = requireQuestDefinition(input.section, input.questId)
+    const limit = input.limit === undefined
+        ? DEFAULT_LEADERBOARD_LIMIT
+        : Math.max(1, Math.min(MAX_LEADERBOARD_LIMIT, Math.floor(input.limit)))
+
+    const repository = getContentSnapshot().repository
+    const equipmentLookup = getEquipmentLookupSync()
+    const itemLookup = getItemLookupSync()
+    const counts = getQuestLeaderboardCountsSync().get(questKey(def.section, def.questId))
+    const rows = listQuestLeaderboardRowsSync(def.section, def.questId, limit)
+
+    const entries: PortalLeaderboardEntry[] = rows.map((row, index) => {
+        const hasPartySnapshot = row.snapshot_elapsed_time_ms !== null
+        const leaderId = (
+            row.character_id_1
+            ?? row.progress_leader_character_id
+            ?? row.player_leader_character_id
+        )
+        const clearRank = row.progress_clear_rank !== null && row.snapshot_clear_rank !== null
+            ? Math.max(row.progress_clear_rank, row.snapshot_clear_rank)
+            : (row.snapshot_clear_rank ?? row.progress_clear_rank)
+        const party: PortalLeaderboardParty | null = hasPartySnapshot
+            ? {
+                characters: [
+                    buildCharacterSlot(row.character_id_1, repository),
+                    buildCharacterSlot(row.character_id_2, repository),
+                    buildCharacterSlot(row.character_id_3, repository),
+                ],
+                unisonCharacters: [
+                    buildCharacterSlot(row.unison_character_id_1, repository),
+                    buildCharacterSlot(row.unison_character_id_2, repository),
+                    buildCharacterSlot(row.unison_character_id_3, repository),
+                ],
+                equipments: [
+                    buildEquipmentSlot(row.equipment_id_1, equipmentLookup, itemLookup, false),
+                    buildEquipmentSlot(row.equipment_id_2, equipmentLookup, itemLookup, false),
+                    buildEquipmentSlot(row.equipment_id_3, equipmentLookup, itemLookup, false),
+                ],
+                abilitySouls: [
+                    buildEquipmentSlot(row.ability_soul_id_1, equipmentLookup, itemLookup, true),
+                    buildEquipmentSlot(row.ability_soul_id_2, equipmentLookup, itemLookup, true),
+                    buildEquipmentSlot(row.ability_soul_id_3, equipmentLookup, itemLookup, true),
+                ],
+            }
+            : null
+
+        return {
+            rank: index + 1,
+            playerId: row.player_id,
+            playerName: row.player_name.trim() !== "" ? row.player_name : `玩家 #${row.player_id}`,
+            rankLevel: getRankDegree(row.rank_point),
+            elapsedTimeMs: row.effective_elapsed_time_ms,
+            score: row.effective_score,
+            clearRank,
+            leader: buildCharacterSlot(leaderId, repository),
+            hasPartySnapshot,
+            snapshotElapsedTimeMs: row.snapshot_elapsed_time_ms,
+            recordedAt: row.recorded_at,
+            party,
+        }
+    })
+
+    return {
+        quest: {
+            ...def,
+            entryCount: counts?.total ?? entries.length,
+            snapshotCount: counts?.withSnapshot ?? entries.filter(entry => entry.hasPartySnapshot).length,
+        },
+        entries,
+    }
+}
+
+export function copyPortalLeaderboardParty(input: {
+    readonly webUserId: number
+    readonly gameAccountId: number
+    readonly section: number
+    readonly questId: number
+    readonly sourcePlayerId: number
+    readonly partyCategory?: number
+    readonly groupId: number
+    readonly slot: number
+    readonly nowRealDate?: Date
+}): PortalCopyLeaderboardPartyResult {
+    assertOwnedBoundAccount(input.webUserId, input.gameAccountId)
+    const questDef = requireQuestDefinition(input.section, input.questId)
+
+    if (!Number.isSafeInteger(input.sourcePlayerId) || input.sourcePlayerId <= 0) {
+        throw new PortalError(400, "INVALID_SOURCE_PLAYER", "无效的榜单玩家")
+    }
+    const partyCategory = input.partyCategory ?? PartyCategory.NORMAL
+    if (!Number.isInteger(partyCategory) || !isPartyCategory(partyCategory)) {
+        throw new PortalError(400, "INVALID_PARTY_SLOT", "无效的编队分类")
+    }
+    if (!Number.isInteger(input.groupId) || !isPartyGroupAllowedForCategory(partyCategory, input.groupId)) {
+        throw new PortalError(400, "INVALID_PARTY_SLOT", "编队分组超出允许范围")
+    }
+    if (!Number.isInteger(input.slot) || input.slot < 1 || input.slot > 10) {
+        throw new PortalError(400, "INVALID_PARTY_SLOT", "编队槽位需在 1-10 之间")
+    }
+    if (isAccountInActiveMultiRoom(input.gameAccountId)) {
+        throw new PortalError(409, "ACTIVE_MULTI_ROOM", "该存档正在共斗房间中，请先退出房间后再抄作业")
+    }
+
+    const repository = getContentSnapshot().repository
+    const characterTextFacts = getCharacterTextFacts(repository)
+    const equipmentLookup = getEquipmentLookupSync()
+    const itemLookup = getItemLookupSync()
+    const nowIso = (input.nowRealDate ?? new Date(getRealNowMs())).toISOString()
+
+    const outcome = getDb().transaction(() => {
+        const currentBound = assertOwnedBoundAccount(input.webUserId, input.gameAccountId)
+        const playerId = resolvePlayerIdSync(input.gameAccountId)
+        if (playerId === null) {
+            throw new PortalError(404, "PLAYER_NOT_FOUND", "未找到对应的游戏存档")
+        }
+        const player = getPlayerSync(playerId)
+        if (player === null) {
+            throw new PortalError(404, "PLAYER_NOT_FOUND", "未找到对应的游戏存档")
+        }
+
+        const snapshot = getPlayerQuestBestPartySync(input.sourcePlayerId, input.section, input.questId)
+        if (snapshot === null) {
+            throw new PortalError(404, "PARTY_SNAPSHOT_NOT_FOUND", "该记录暂无可复制的阵容快照")
+        }
+
+        const existingLoadout = getPlayerPartyLoadoutSync(playerId, input.groupId, input.slot, partyCategory)
+        const equipmentInventory = getPlayerEquipmentListSync(playerId)
+        const itemInventory = getPlayerItemsSync(playerId)
+
+        const missing: PortalCopyPartyMissingItem[] = []
+        const usedCharacters = new Set<number>()
+        const resolveCharacterArray = (
+            ids: readonly (number | null)[],
+            kind: "character" | "unison",
+        ): (number | null)[] => ids.map((id, index) => {
+            if (id === null || !Number.isSafeInteger(id) || id <= 0) return null
+            const name = characterTextFacts.getNameTitle(id).name
+            if (usedCharacters.has(id)) {
+                missing.push({ kind, slot: index + 1, id, name, reason: "duplicate" })
+                return null
+            }
+            if (!playerOwnsCharacterSync(playerId, id)) {
+                missing.push({ kind, slot: index + 1, id, name, reason: "not_owned" })
+                return null
+            }
+            usedCharacters.add(id)
+            return id
+        })
+
+        const characterIds = resolveCharacterArray(
+            [snapshot.character_id_1, snapshot.character_id_2, snapshot.character_id_3],
+            "character",
+        )
+        const unisonCharacterIds = resolveCharacterArray(
+            [snapshot.unison_character_id_1, snapshot.unison_character_id_2, snapshot.unison_character_id_3],
+            "unison",
+        )
+
+        const usedEquipments = new Set<number>()
+        const equipmentIds: (number | null)[] = [
+            snapshot.equipment_id_1,
+            snapshot.equipment_id_2,
+            snapshot.equipment_id_3,
+        ].map((id, index) => {
+            if (id === null || !Number.isSafeInteger(id) || id <= 0) return null
+            const name = equipmentLookup[String(id)]?.name ?? `装备 #${id}`
+            if (usedEquipments.has(id)) {
+                missing.push({ kind: "equipment", slot: index + 1, id, name, reason: "duplicate" })
+                return null
+            }
+            if (equipmentInventory[String(id)] === undefined) {
+                missing.push({ kind: "equipment", slot: index + 1, id, name, reason: "not_owned" })
+                return null
+            }
+            usedEquipments.add(id)
+            return id
+        })
+
+        const existingSoulCounts = new Map<number, number>()
+        for (const existingId of existingLoadout?.abilitySoulIds ?? []) {
+            if (typeof existingId === "number" && Number.isSafeInteger(existingId) && existingId > 0) {
+                existingSoulCounts.set(existingId, (existingSoulCounts.get(existingId) ?? 0) + 1)
+            }
+        }
+        const usedSoulCounts = new Map<number, number>()
+        const abilitySoulIds: (number | null)[] = [
+            snapshot.ability_soul_id_1,
+            snapshot.ability_soul_id_2,
+            snapshot.ability_soul_id_3,
+        ].map((id, index) => {
+            if (id === null || !Number.isSafeInteger(id) || id <= 0) return null
+            const name = itemLookup[String(id)]
+                ?? (equipmentLookup[String(id)]?.name ? `${equipmentLookup[String(id)].name}魂珠` : `魂珠 #${id}`)
+            const nextCount = (usedSoulCounts.get(id) ?? 0) + 1
+            const allowedCount = Math.max(
+                itemInventory[String(id)] ?? 0,
+                existingSoulCounts.get(id) ?? 0,
+            )
+            if (nextCount > allowedCount) {
+                missing.push({ kind: "ability_soul", slot: index + 1, id, name, reason: "shortage" })
+                return null
+            }
+            usedSoulCounts.set(id, nextCount)
+            return id
+        })
+
+        const copied = {
+            characters: characterIds.filter(id => id !== null).length,
+            unisonCharacters: unisonCharacterIds.filter(id => id !== null).length,
+            equipments: equipmentIds.filter(id => id !== null).length,
+            abilitySouls: abilitySoulIds.filter(id => id !== null).length,
+        }
+        if (copied.characters + copied.unisonCharacters + copied.equipments + copied.abilitySouls === 0) {
+            throw new PortalError(409, "NO_OWNED_UNITS", "当前存档未拥有该阵容中的任何角色、装备或魂珠，未覆盖原编队")
+        }
+
+        const validation = validatePartyLoadouts(
+            [{ equipment_ids: equipmentIds, ability_soul_ids: abilitySoulIds }],
+            { equipments: equipmentInventory, items: itemInventory },
+            [{
+                equipment_ids: existingLoadout?.equipmentIds ?? [],
+                ability_soul_ids: existingLoadout?.abilitySoulIds ?? [],
+            }],
+        )
+        if (!validation.ok) {
+            throw new PortalError(409, "LOADOUT_INVALID", "目标编队装备或魂珠校验未通过")
+        }
+
+        const partyName = buildCopiedPartyName(questDef.name)
+        const party: PlayerParty = {
+            name: partyName,
+            characterIds,
+            unisonCharacterIds,
+            equipmentIds,
+            abilitySoulIds,
+            edited: true,
+            options: { allowOtherPlayersToHealMe: true },
+            category: partyCategory,
+            currentBattlePower: 0,
+            beforeBattlePower: 0,
+        }
+        updatePlayerPartySync(playerId, input.slot, party, input.groupId)
+        refreshMainPartyLeaderSync(playerId, player.leaderCharacterId)
+
+        insertWebAccountAuditSync({
+            webUserId: input.webUserId,
+            gameAccountId: input.gameAccountId,
+            deviceId: currentBound.active_device_id,
+            action: "copy_leaderboard_party",
+            detail: `section=${input.section};quest=${input.questId};source=${input.sourcePlayerId};category=${partyCategory};group=${input.groupId};slot=${input.slot};missing=${missing.length}`,
+            createdAt: nowIso,
+        })
+
+        return {
+            playerId,
+            result: {
+                gameAccountId: input.gameAccountId,
+                section: input.section,
+                questId: input.questId,
+                sourcePlayerId: input.sourcePlayerId,
+                partyCategory,
+                groupId: input.groupId,
+                slot: input.slot,
+                globalPartyId: getGlobalPartyId(input.groupId, input.slot),
+                partyName,
+                copied,
+                missing,
+                allOwned: missing.length === 0,
+            } satisfies PortalCopyLeaderboardPartyResult,
+        }
+    })()
+
+    bumpEconomyGenerationForPlayer(outcome.playerId)
+    return outcome.result
+}

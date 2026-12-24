@@ -246,6 +246,7 @@ test("player save registry covers every current player-owned table", () => {
     assert.equal(new Set([...registered, ...excluded]).size, discovered.length)
     assert.deepEqual(excluded, [
         "players_active_quests",
+        "players_quest_best_parties",
         "players_gift_redemptions",
         "players_follows",
         "players_scheduled_resource_state",

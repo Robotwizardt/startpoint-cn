@@ -95,6 +95,7 @@ export const PLAYER_SAVE_TABLES: readonly PlayerSaveTableDefinition[] = [
 
 export const PLAYER_SAVE_EXCLUDED_TABLES: readonly PlayerSaveExcludedTableDefinition[] = [
     { name: "players_active_quests", reason: "activeQuest" },
+    { name: "players_quest_best_parties", reason: "serverOperation" },
     { name: "players_gift_redemptions", reason: "serverOperation" },
     { name: "players_follows", reason: "serverOperation" },
     { name: "players_scheduled_resource_state", reason: "serverConfig" },

@@ -6,6 +6,10 @@ import { getPlayerSingleQuestProgressSync } from "../../../data/domains/quest"
 import { getPlayerEquipmentListSync } from "../../../data/domains/equipment"
 import { recordCompletedMainChapterMilestoneSync, recordRank100MilestoneSync } from "../../player-history-milestones"
 import { insertPlayerPracticeBattleHistorySync } from "../../../data/domains/practice-battle-history"
+import {
+    isLeaderboardQuest,
+    recordPlayerQuestBestPartySync,
+} from "../../../data/domains/quest-leaderboard"
 import type { Player } from "../../../data/types"
 import { givePlayerCharactersExpSync } from "../../character"
 import { getCommonScoreRewardCount } from "../../score-reward-lottery"
@@ -279,6 +283,21 @@ export function executeSingleSettlementWrites(
         elapsedTimeMs: clearTime, score: body.score, clearRank: questAccomplished ? clearRank : null,
         party, statistics: body.statistics, equipmentList: getPlayerEquipmentListSync(playerId),
     }))
+    if (questAccomplished && clearTime > 0 && isLeaderboardQuest(questCategory, questId)) {
+        recordPlayerQuestBestPartySync({
+            playerId,
+            section: questCategory,
+            questId,
+            elapsedTimeMs: clearTime,
+            score: body.score,
+            clearRank,
+            characterIds: [0, 1, 2].map(index => party.characters[index]?.id ?? null),
+            unisonCharacterIds: [0, 1, 2].map(index => party.unison_characters[index]?.id ?? null),
+            equipmentIds: [0, 1, 2].map(index => party.equipments[index]?.id ?? null),
+            abilitySoulIds: [0, 1, 2].map(index => party.ability_soul_ids[index] ?? null),
+            recordedAt: settlementTime.toISOString(),
+        })
+    }
     const preparedGrowthPublication = prepareSingleGrowthPublication({
         playerId, partyCharacterIds, evaluationTime: settlementTime, questAccomplished,
         directAwakeMissionIds: missionBattleFacts.awakeMissionIds,

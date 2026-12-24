@@ -39,6 +39,11 @@ import {
     getSelectorExchangeOptions,
     redeemCharacterSelectorTicket,
 } from "../../lib/portal/selector-exchange"
+import {
+    copyPortalLeaderboardParty,
+    getPortalLeaderboardCatalog,
+    getPortalLeaderboardDetail,
+} from "../../lib/portal/leaderboard"
 import { createRateLimiter, type RateLimiter, rateLimitRule } from "../../lib/rate-limit"
 import { getRealNowMs } from "../../runtime/time/game-time"
 
@@ -323,6 +328,51 @@ const portalApiPlugin = async (fastify: FastifyInstance) => {
             gameAccountId,
             ticketItemId,
             characterId,
+        })
+        return reply.status(200).send({ ok: true, ...result })
+    })
+
+    fastify.get("/leaderboards", async (request, reply) => {
+        const portalUser = requirePortalUser(request, reply)
+        if (!portalUser) return
+        return reply.status(200).send(getPortalLeaderboardCatalog())
+    })
+
+    fastify.get("/leaderboards/:section/:questId", async (request, reply) => {
+        const portalUser = requirePortalUser(request, reply)
+        if (!portalUser) return
+        const params = request.params as { section?: unknown; questId?: unknown }
+        const query = (request.query ?? {}) as { limit?: unknown }
+        const section = requirePositiveInt(params.section, "INVALID_QUEST", "无效的关卡分类")
+        const questId = requirePositiveInt(params.questId, "INVALID_QUEST", "无效的关卡编号")
+        const limit = query.limit === undefined
+            ? undefined
+            : requirePositiveInt(query.limit, "INVALID_LIMIT", "无效的排行榜条数")
+        return reply.status(200).send(getPortalLeaderboardDetail({ section, questId, limit }))
+    })
+
+    fastify.post("/leaderboards/copy-party", { preHandler: rateLimitPreHandler(bindLimiter) }, async (request, reply) => {
+        const portalUser = requirePortalUser(request, reply)
+        if (!portalUser) return
+        const body = bodyOf(request)
+        const gameAccountId = requirePositiveInt(body.gameAccountId, "INVALID_ACCOUNT", "无效的存档编号")
+        const section = requirePositiveInt(body.section, "INVALID_QUEST", "无效的关卡分类")
+        const questId = requirePositiveInt(body.questId, "INVALID_QUEST", "无效的关卡编号")
+        const sourcePlayerId = requirePositiveInt(body.sourcePlayerId, "INVALID_SOURCE_PLAYER", "无效的榜单玩家")
+        const partyCategory = body.partyCategory === undefined
+            ? undefined
+            : requirePositiveInt(body.partyCategory, "INVALID_PARTY_SLOT", "无效的编队分类")
+        const groupId = requirePositiveInt(body.groupId, "INVALID_PARTY_SLOT", "无效的编队分组")
+        const slot = requirePositiveInt(body.slot, "INVALID_PARTY_SLOT", "无效的编队槽位")
+        const result = copyPortalLeaderboardParty({
+            webUserId: portalUser.webUserId,
+            gameAccountId,
+            section,
+            questId,
+            sourcePlayerId,
+            partyCategory,
+            groupId,
+            slot,
         })
         return reply.status(200).send({ ok: true, ...result })
     })

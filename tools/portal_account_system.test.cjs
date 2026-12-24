@@ -23,6 +23,7 @@ const restoreContentSnapshot = require("./helpers/install-bundled-gameplay-snaps
         additionalTableNames: [
             "gacha_pool.json",
             "cdndata/character_text.json",
+            "event_activity.json",
         ],
     })
 process.once("exit", () => { restoreContentSnapshot() })
@@ -1159,4 +1160,410 @@ test("redeem character selector ticket enforces ownership, co-op guard, ticket s
         responseJson(overviewAfter).accounts.find(a => a.gameAccountId === owned.account.id).selectorTicketCount,
         0,
     )
+})
+
+test("portal leaderboards rank trials and mazes, record best snapshots, exclude V2 save, and copy parties safely", async () => {
+    const {
+        isLeaderboardQuest,
+        recordPlayerQuestBestPartySync,
+        getPlayerQuestBestPartySync,
+    } = require("../src/data/domains/quest-leaderboard")
+    const { getPlayerCharactersSync, insertPlayerCharacterSync } = require("../src/data/domains/character")
+    const { insertPlayerEquipmentSync } = require("../src/data/domains/equipment")
+    const { setPlayerItemForMaintenanceSync } = require("../src/data/domains/item-maintenance")
+    const { getPlayerPartyGroupListSync, updatePlayerPartySync } = require("../src/data/domains/party")
+    const { upsertPlayerQuestProgressSync } = require("../src/data/domains/quest")
+    const { PartyCategory } = require("../src/data/types")
+    const seedCharacter = (playerId, characterId) => {
+        const now = new Date("2026-12-24T08:00:00.000Z")
+        insertPlayerCharacterSync(playerId, characterId, {
+            entryCount: 1,
+            evolutionLevel: 0,
+            overLimitStep: 0,
+            protection: false,
+            joinTime: now,
+            updateTime: now,
+            exp: 0,
+            stack: 1,
+            manaBoardIndex: 0,
+            bondTokenList: [],
+            manaNodeList: [],
+        })
+    }
+    const seedEquipment = (playerId, equipmentId) => {
+        insertPlayerEquipmentSync(playerId, equipmentId, {
+            level: 1,
+            enhancementLevel: 0,
+            protection: false,
+            stack: 1,
+        })
+    }
+
+    const fastOwner = await registerPortal("lb_fast")
+    const copier = await registerPortal("lb_copy")
+    const fastAcc = createAccount("lb-fast")
+    const legacyAcc = createAccount("lb-legacy")
+    const emptyAcc = createAccount("lb-empty")
+    const copyAcc = createAccount("lb-copy")
+    const unboundAcc = createAccount("lb-unbound")
+
+    const fastViewerId = 900001001
+    const copyViewerId = 900001002
+    createViewer(fastAcc.account.id, fastViewerId)
+    createViewer(copyAcc.account.id, copyViewerId)
+    getDb().prepare(`
+        INSERT INTO web_user_accounts (game_account_id, web_user_id, label, active_device_id, linked_at)
+        VALUES (?, ?, ?, NULL, ?)
+    `).run(fastAcc.account.id, fastOwner.user.id, "榜首", new Date().toISOString())
+    getDb().prepare(`
+        INSERT INTO web_user_accounts (game_account_id, web_user_id, label, active_device_id, linked_at)
+        VALUES (?, ?, ?, NULL, ?)
+    `).run(copyAcc.account.id, copier.user.id, "抄作业号", new Date().toISOString())
+    getDb().prepare(`
+        INSERT INTO web_user_accounts (game_account_id, web_user_id, label, active_device_id, linked_at)
+        VALUES (?, ?, ?, NULL, ?)
+    `).run(emptyAcc.account.id, copier.user.id, "空号", new Date().toISOString())
+
+    // Unauthenticated access rejected with 401
+    assert.equal((await portalRequest("GET", "/api/portal/leaderboards", undefined, null)).statusCode, 401)
+    assert.equal((await portalRequest("GET", "/api/portal/leaderboards/11/3001", undefined, null)).statusCode, 401)
+    assert.equal((await portalRequest("POST", "/api/portal/leaderboards/copy-party", {
+        gameAccountId: copyAcc.account.id,
+        section: 11,
+        questId: 3001,
+        sourcePlayerId: fastAcc.player.id,
+        partyCategory: 1,
+        groupId: 1,
+        slot: 1,
+    }, null)).statusCode, 401)
+
+    // Scope guard: ranking_event + challenge_dungeon only
+    assert.equal(isLeaderboardQuest(11, 3001), true)
+    assert.equal(isLeaderboardQuest(13, 1004), true)
+    assert.equal(isLeaderboardQuest(1, 1001), false)
+    assert.equal(isLeaderboardQuest(20, 1001), false)
+
+    // Pick valid unowned characters, equipment, and souls from catalog
+    const sampleChars = Object.keys(getPlayerCharactersSync(fastAcc.player.id))
+    const ownedCopySet = new Set(Object.keys(getPlayerCharactersSync(copyAcc.player.id)).map(Number))
+    const allPoolChars = responseJson(await portalRequest(
+        "GET",
+        `/api/portal/accounts/${fastAcc.account.id}/selector-exchange`,
+        undefined,
+        fastOwner.cookie,
+    )).characters.filter(c => !ownedCopySet.has(c.id))
+    const c1 = allPoolChars[0].id
+    const c2 = allPoolChars[1].id
+    const u1 = allPoolChars[2].id
+    const eqTable = require("../assets/equipment_lookup.json")
+    const eqIds = Object.keys(eqTable).map(Number).filter(id => Number.isSafeInteger(id) && id > 0)
+    const eq1 = eqIds[0]
+    const eq2 = eqIds[1]
+    const soul1 = 5010058
+    assert.ok(c1 && c2 && u1 && eq1 && eq2 && sampleChars.length > 0)
+
+    // Snapshot monotonic update rule: faster beats slower; equal time higher score beats lower score
+    assert.equal(recordPlayerQuestBestPartySync({
+        playerId: fastAcc.player.id,
+        section: 11,
+        questId: 3001,
+        elapsedTimeMs: 30000,
+        score: 1000,
+        clearRank: 5,
+        characterIds: [c1, c2, null],
+        unisonCharacterIds: [u1, null, null],
+        equipmentIds: [eq1, eq2, null],
+        abilitySoulIds: [soul1, soul1, null],
+        recordedAt: "2026-12-24T08:00:00.000Z",
+    }), true)
+    assert.equal(recordPlayerQuestBestPartySync({
+        playerId: fastAcc.player.id,
+        section: 11,
+        questId: 3001,
+        elapsedTimeMs: 35000,
+        score: 9999,
+        clearRank: 6,
+        characterIds: [c2, null, null],
+        unisonCharacterIds: [null, null, null],
+        equipmentIds: [null, null, null],
+        abilitySoulIds: [null, null, null],
+        recordedAt: "2026-12-24T08:05:00.000Z",
+    }), false)
+    assert.equal(recordPlayerQuestBestPartySync({
+        playerId: fastAcc.player.id,
+        section: 11,
+        questId: 3001,
+        elapsedTimeMs: 25000,
+        score: 5000,
+        clearRank: 6,
+        characterIds: [c1, c2, null],
+        unisonCharacterIds: [u1, null, null],
+        equipmentIds: [eq1, eq2, null],
+        abilitySoulIds: [soul1, soul1, null],
+        recordedAt: "2026-12-24T08:10:00.000Z",
+    }), true)
+    assert.equal(recordPlayerQuestBestPartySync({
+        playerId: fastAcc.player.id,
+        section: 11,
+        questId: 3001,
+        elapsedTimeMs: 25000,
+        score: 4000,
+        clearRank: 6,
+        characterIds: [c2, null, null],
+        unisonCharacterIds: [null, null, null],
+        equipmentIds: [null, null, null],
+        abilitySoulIds: [null, null, null],
+        recordedAt: "2026-12-24T08:11:00.000Z",
+    }), false)
+    assert.equal(recordPlayerQuestBestPartySync({
+        playerId: fastAcc.player.id,
+        section: 11,
+        questId: 3001,
+        elapsedTimeMs: 25000,
+        score: 8000,
+        clearRank: 6,
+        characterIds: [c1, c2, null],
+        unisonCharacterIds: [u1, null, null],
+        equipmentIds: [eq1, eq2, null],
+        abilitySoulIds: [soul1, soul1, null],
+        recordedAt: "2026-12-24T08:12:00.000Z",
+    }), true)
+    assert.equal(getPlayerQuestBestPartySync(fastAcc.player.id, 11, 3001).score, 8000)
+
+    // Pre-feature faster progress + slower snapshot preserves both times cleanly
+    upsertPlayerQuestProgressSync(fastAcc.player.id, 13, {
+        questId: 1004,
+        finished: true,
+        bestElapsedTimeMs: 15000,
+        highScore: 3000,
+        clearRank: 6,
+        leaderCharacterId: c1,
+    })
+    recordPlayerQuestBestPartySync({
+        playerId: fastAcc.player.id,
+        section: 13,
+        questId: 1004,
+        elapsedTimeMs: 22000,
+        score: 2000,
+        clearRank: 5,
+        characterIds: [c1, null, null],
+        unisonCharacterIds: [null, null, null],
+        equipmentIds: [eq1, null, null],
+        abilitySoulIds: [soul1, null, null],
+        recordedAt: "2026-12-24T08:15:00.000Z",
+    })
+
+    // Legacy progress-only record (no snapshot)
+    upsertPlayerQuestProgressSync(legacyAcc.player.id, 11, {
+        questId: 3001,
+        finished: true,
+        bestElapsedTimeMs: 40000,
+        highScore: 1200,
+        clearRank: 4,
+        leaderCharacterId: c1,
+    })
+
+    // Excluded from V2 player-save export so imported saves cannot spoof leaderboard
+    assert.ok(discoverPlayerOwnedTablesSync(getDb()).includes("players_quest_best_parties"))
+    const exportedSave = exportPlayerSaveV2Sync(fastAcc.player.id)
+    for (const domain of Object.values(exportedSave.domains)) {
+        assert.equal(Object.prototype.hasOwnProperty.call(domain.tables, "players_quest_best_parties"), false)
+    }
+
+    // Catalog checks: 旋风试炼 first, 7 trials, 46 mazes, duplicate Abyss names disambiguated
+    const catalogResp = await portalRequest("GET", "/api/portal/leaderboards", undefined, copier.cookie)
+    assert.equal(catalogResp.statusCode, 200, catalogResp.payload)
+    const catalog = responseJson(catalogResp)
+    const trialGroup = catalog.groups.find(g => g.key === "ranking_event")
+    const mazeGroup = catalog.groups.find(g => g.key === "challenge_dungeon")
+    assert.equal(trialGroup.quests.length, 7)
+    assert.equal(trialGroup.quests[0].questId, 3001)
+    assert.equal(trialGroup.quests[0].name, "旋风试炼")
+    assert.equal(trialGroup.quests[0].entryCount, 2)
+    assert.equal(trialGroup.quests[0].snapshotCount, 1)
+    assert.equal(mazeGroup.quests.length, 46)
+    const mazeNames = mazeGroup.quests.map(q => q.name)
+    assert.equal(new Set(mazeNames).size, mazeNames.length, "maze display names must be unique")
+
+    // Detail ordering & legacy fallback
+    const trialDetail = responseJson(await portalRequest("GET", "/api/portal/leaderboards/11/3001", undefined, copier.cookie))
+    assert.equal(trialDetail.entries.length, 2)
+    assert.equal(trialDetail.entries[0].playerId, fastAcc.player.id)
+    assert.equal(trialDetail.entries[0].elapsedTimeMs, 25000)
+    assert.equal(trialDetail.entries[0].hasPartySnapshot, true)
+    assert.equal(trialDetail.entries[1].playerId, legacyAcc.player.id)
+    assert.equal(trialDetail.entries[1].hasPartySnapshot, false)
+    assert.equal(trialDetail.entries[1].party, null)
+
+    const mazeDetail = responseJson(await portalRequest("GET", "/api/portal/leaderboards/13/1004", undefined, copier.cookie))
+    assert.equal(mazeDetail.entries[0].elapsedTimeMs, 15000)
+    assert.equal(mazeDetail.entries[0].snapshotElapsedTimeMs, 22000)
+    assert.equal(mazeDetail.entries[0].hasPartySnapshot, true)
+
+    // Validation & access guardrails on copy-party
+    assert.equal((await portalRequest("POST", "/api/portal/leaderboards/copy-party", {
+        gameAccountId: copyAcc.account.id,
+        section: 1,
+        questId: 1001,
+        sourcePlayerId: fastAcc.player.id,
+        groupId: 1,
+        slot: 1,
+    }, copier.cookie)).statusCode, 400)
+    assert.equal((await portalRequest("POST", "/api/portal/leaderboards/copy-party", {
+        gameAccountId: copyAcc.account.id,
+        section: 11,
+        questId: 3001,
+        sourcePlayerId: fastAcc.player.id,
+        partyCategory: PartyCategory.CARNIVAL,
+        groupId: 7,
+        slot: 1,
+    }, copier.cookie)).statusCode, 400)
+    assert.equal((await portalRequest("POST", "/api/portal/leaderboards/copy-party", {
+        gameAccountId: copyAcc.account.id,
+        section: 11,
+        questId: 3001,
+        sourcePlayerId: fastAcc.player.id,
+        groupId: 1,
+        slot: 11,
+    }, copier.cookie)).statusCode, 400)
+    assert.equal((await portalRequest("POST", "/api/portal/leaderboards/copy-party", {
+        gameAccountId: fastAcc.account.id,
+        section: 11,
+        questId: 3001,
+        sourcePlayerId: fastAcc.player.id,
+        groupId: 1,
+        slot: 1,
+    }, copier.cookie)).statusCode, 403)
+    assert.equal((await portalRequest("POST", "/api/portal/leaderboards/copy-party", {
+        gameAccountId: unboundAcc.account.id,
+        section: 11,
+        questId: 3001,
+        sourcePlayerId: fastAcc.player.id,
+        groupId: 1,
+        slot: 1,
+    }, copier.cookie)).statusCode, 404)
+    assert.equal((await portalRequest("POST", "/api/portal/leaderboards/copy-party", {
+        gameAccountId: copyAcc.account.id,
+        section: 11,
+        questId: 3001,
+        sourcePlayerId: legacyAcc.player.id,
+        groupId: 1,
+        slot: 1,
+    }, copier.cookie)).statusCode, 404)
+
+    // Zero owned units does NOT overwrite existing slot
+    updatePlayerPartySync(emptyAcc.player.id, 1, {
+        name: "原有编队",
+        characterIds: [Number(sampleChars[0]), null, null],
+        unisonCharacterIds: [null, null, null],
+        equipmentIds: [null, null, null],
+        abilitySoulIds: [null, null, null],
+        edited: true,
+        options: { allowOtherPlayersToHealMe: true },
+        category: PartyCategory.NORMAL,
+    }, 1)
+    const noOwnedResp = await portalRequest("POST", "/api/portal/leaderboards/copy-party", {
+        gameAccountId: emptyAcc.account.id,
+        section: 11,
+        questId: 3001,
+        sourcePlayerId: fastAcc.player.id,
+        partyCategory: PartyCategory.NORMAL,
+        groupId: 1,
+        slot: 1,
+    }, copier.cookie)
+    assert.equal(noOwnedResp.statusCode, 409)
+    assert.equal(responseJson(noOwnedResp).code, "NO_OWNED_UNITS")
+    assert.equal(getPlayerPartyGroupListSync(emptyAcc.player.id, PartyCategory.NORMAL)["1"].list["1"].name, "原有编队")
+
+    // Active co-op room blocks copy-party with 409
+    const room = createRoom(1, 1001001, copyAcc.player.id, copyViewerId, 1, 0, 101)
+    addRoomMember(room.room_number, { nodeSessionId: "embedded", viewerId: copyViewerId })
+    try {
+        const roomBlocked = await portalRequest("POST", "/api/portal/leaderboards/copy-party", {
+            gameAccountId: copyAcc.account.id,
+            section: 11,
+            questId: 3001,
+            sourcePlayerId: fastAcc.player.id,
+            groupId: 1,
+            slot: 1,
+        }, copier.cookie)
+        assert.equal(roomBlocked.statusCode, 409)
+        assert.equal(responseJson(roomBlocked).code, "ACTIVE_MULTI_ROOM")
+    } finally {
+        disbandRoom(room.room_number)
+    }
+
+    // Option A: partial ownership skips missing/shortage items cleanly
+    seedCharacter(copyAcc.player.id, c1)
+    seedEquipment(copyAcc.player.id, eq1)
+    setPlayerItemForMaintenanceSync(copyAcc.player.id, soul1, 1)
+
+    const partialResp = await portalRequest("POST", "/api/portal/leaderboards/copy-party", {
+        gameAccountId: copyAcc.account.id,
+        section: 11,
+        questId: 3001,
+        sourcePlayerId: fastAcc.player.id,
+        partyCategory: PartyCategory.NORMAL,
+        groupId: 2,
+        slot: 3,
+    }, copier.cookie)
+    assert.equal(partialResp.statusCode, 200, partialResp.payload)
+    const partial = responseJson(partialResp)
+    assert.equal(partial.ok, true)
+    assert.equal(partial.globalPartyId, 13)
+    assert.equal(partial.allOwned, false)
+    assert.deepEqual(partial.copied, {
+        characters: 1,
+        unisonCharacters: 0,
+        equipments: 1,
+        abilitySouls: 1,
+    })
+    assert.equal(partial.missing.length, 4)
+    assert.ok(partial.missing.some(m => m.kind === "character" && m.slot === 2 && m.reason === "not_owned"))
+    assert.ok(partial.missing.some(m => m.kind === "unison" && m.slot === 1 && m.reason === "not_owned"))
+    assert.ok(partial.missing.some(m => m.kind === "equipment" && m.slot === 2 && m.reason === "not_owned"))
+    assert.ok(partial.missing.some(m => m.kind === "ability_soul" && m.slot === 2 && m.reason === "shortage"))
+
+    const savedPartial = getPlayerPartyGroupListSync(copyAcc.player.id, PartyCategory.NORMAL)["2"].list["3"]
+    assert.deepEqual(savedPartial.characterIds, [c1, null, null])
+    assert.deepEqual(savedPartial.unisonCharacterIds, [null, null, null])
+    assert.deepEqual(savedPartial.equipmentIds, [eq1, null, null])
+    assert.deepEqual(savedPartial.abilitySoulIds, [soul1, null, null])
+
+    // Full ownership copies every slot completely
+    seedCharacter(copyAcc.player.id, c2)
+    seedCharacter(copyAcc.player.id, u1)
+    seedEquipment(copyAcc.player.id, eq2)
+    setPlayerItemForMaintenanceSync(copyAcc.player.id, soul1, 2)
+
+    const fullResp = await portalRequest("POST", "/api/portal/leaderboards/copy-party", {
+        gameAccountId: copyAcc.account.id,
+        section: 11,
+        questId: 3001,
+        sourcePlayerId: fastAcc.player.id,
+        partyCategory: PartyCategory.NORMAL,
+        groupId: 2,
+        slot: 4,
+    }, copier.cookie)
+    assert.equal(fullResp.statusCode, 200, fullResp.payload)
+    const full = responseJson(fullResp)
+    assert.equal(full.allOwned, true)
+    assert.equal(full.missing.length, 0)
+    const savedFull = getPlayerPartyGroupListSync(copyAcc.player.id, PartyCategory.NORMAL)["2"].list["4"]
+    assert.deepEqual(savedFull.characterIds, [c1, c2, null])
+    assert.deepEqual(savedFull.unisonCharacterIds, [u1, null, null])
+    assert.deepEqual(savedFull.equipmentIds, [eq1, eq2, null])
+    assert.deepEqual(savedFull.abilitySoulIds, [soul1, soul1, null])
+
+    // Audit records exist for both copies
+    const copyAudits = getDb().prepare(
+        "SELECT detail FROM web_account_audit WHERE web_user_id = ? AND action = 'copy_leaderboard_party' ORDER BY id ASC",
+    ).all(copier.user.id)
+    assert.equal(copyAudits.length, 2)
+    assert.ok(copyAudits[0].detail.includes("missing=4"))
+    assert.ok(copyAudits[1].detail.includes("missing=0"))
+
+    // Deleting source player cascades best-party snapshot rows
+    getDb().prepare("DELETE FROM players WHERE id = ?").run(fastAcc.player.id)
+    assert.equal(getPlayerQuestBestPartySync(fastAcc.player.id, 11, 3001), null)
 })

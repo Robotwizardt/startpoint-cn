@@ -112,6 +112,111 @@ export interface BindConfirmResult {
     deviceId: number | null
 }
 
+export type LeaderboardGroupKey = "ranking_event" | "challenge_dungeon"
+
+export interface PortalLeaderboardQuestMeta {
+    section: number
+    questId: number
+    group: LeaderboardGroupKey
+    subGroup: string
+    name: string
+    eventId: number | null
+    element: number | null
+    entryCount: number
+    snapshotCount: number
+}
+
+export interface PortalLeaderboardGroup {
+    key: LeaderboardGroupKey
+    label: string
+    quests: PortalLeaderboardQuestMeta[]
+}
+
+export interface PortalLeaderboardCatalog {
+    groups: PortalLeaderboardGroup[]
+}
+
+export interface PortalLeaderboardCharacterSlot {
+    id: number
+    name: string
+    title: string
+    rarity: number
+    element: number
+}
+
+export interface PortalLeaderboardEquipmentSlot {
+    id: number
+    name: string
+    rarity: string
+    category: string
+}
+
+export interface PortalLeaderboardParty {
+    characters: (PortalLeaderboardCharacterSlot | null)[]
+    unisonCharacters: (PortalLeaderboardCharacterSlot | null)[]
+    equipments: (PortalLeaderboardEquipmentSlot | null)[]
+    abilitySouls: (PortalLeaderboardEquipmentSlot | null)[]
+}
+
+export interface PortalLeaderboardEntry {
+    rank: number
+    playerId: number
+    playerName: string
+    rankLevel: number
+    elapsedTimeMs: number
+    score: number
+    clearRank: number | null
+    leader: PortalLeaderboardCharacterSlot | null
+    hasPartySnapshot: boolean
+    snapshotElapsedTimeMs: number | null
+    recordedAt: string | null
+    party: PortalLeaderboardParty | null
+}
+
+export interface PortalLeaderboardDetail {
+    quest: PortalLeaderboardQuestMeta
+    entries: PortalLeaderboardEntry[]
+}
+
+export interface PortalCopyPartyMissingItem {
+    kind: "character" | "unison" | "equipment" | "ability_soul"
+    slot: number
+    id: number
+    name: string
+    reason: "not_owned" | "duplicate" | "shortage"
+}
+
+export interface PortalCopyLeaderboardPartyInput {
+    gameAccountId: number
+    section: number
+    questId: number
+    sourcePlayerId: number
+    partyCategory: number
+    groupId: number
+    slot: number
+}
+
+export interface PortalCopyLeaderboardPartyResult {
+    ok: true
+    gameAccountId: number
+    section: number
+    questId: number
+    sourcePlayerId: number
+    partyCategory: number
+    groupId: number
+    slot: number
+    globalPartyId: number
+    partyName: string
+    copied: {
+        characters: number
+        unisonCharacters: number
+        equipments: number
+        abilitySouls: number
+    }
+    missing: PortalCopyPartyMissingItem[]
+    allOwned: boolean
+}
+
 type RequestOptions = {
     method?: "GET" | "POST"
     body?: unknown
@@ -165,6 +270,14 @@ export function describeError(error: unknown): string {
         switch (error.code) {
             case "ACTIVE_MULTI_ROOM":
                 return "存档正在共斗房间中，请先退出房间后再操作"
+            case "PARTY_SNAPSHOT_NOT_FOUND":
+                return "该记录暂无可复制的阵容快照"
+            case "NO_OWNED_UNITS":
+                return error.message || "当前存档未拥有该阵容中的任何角色、装备或魂珠"
+            case "INVALID_PARTY_SLOT":
+                return error.message || "无效的编队槽位"
+            case "INVALID_QUEST":
+                return "该关卡不在排行榜开放范围内"
             case "INSUFFICIENT_TICKET":
                 return error.message || "该自选券余额不足"
             case "INVALID_TICKET":
@@ -278,5 +391,14 @@ export const portalApi = {
         request<PortalRedeemSelectorTicketResult>("/accounts/redeem-selector-ticket", {
             method: "POST",
             body: { gameAccountId, ticketItemId, characterId },
+        }),
+    getLeaderboards: () =>
+        request<PortalLeaderboardCatalog>("/leaderboards"),
+    getLeaderboardDetail: (section: number, questId: number, limit = 50) =>
+        request<PortalLeaderboardDetail>(`/leaderboards/${section}/${questId}?limit=${limit}`),
+    copyLeaderboardParty: (input: PortalCopyLeaderboardPartyInput) =>
+        request<PortalCopyLeaderboardPartyResult>("/leaderboards/copy-party", {
+            method: "POST",
+            body: input,
         }),
 }

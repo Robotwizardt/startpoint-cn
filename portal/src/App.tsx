@@ -6,7 +6,13 @@ import {
     portalApi,
     type BindCodeChallenge,
     type PortalAccount,
+    type PortalCopyLeaderboardPartyResult,
     type PortalDevice,
+    type PortalLeaderboardCatalog,
+    type PortalLeaderboardDetail,
+    type PortalLeaderboardEntry,
+    type PortalLeaderboardGroup,
+    type PortalLeaderboardQuestMeta,
     type PortalOverview,
     type PortalSelectorCharacterOption,
     type PortalSelectorExchangeOptions,
@@ -15,6 +21,7 @@ import {
 type Notify = (kind: "success" | "error", message: string) => void
 type BindMode = "account" | "device"
 type ThemeMode = "light" | "dark"
+type PortalView = "accounts" | "leaderboards"
 
 const THEME_STORAGE_KEY = "starpoint-portal-theme"
 
@@ -73,6 +80,7 @@ export default function App() {
     const [bindMode, setBindMode] = useState<BindMode | null>(null)
     const [deletingAccount, setDeletingAccount] = useState<PortalAccount | null>(null)
     const [selectorAccount, setSelectorAccount] = useState<PortalAccount | null>(null)
+    const [activeView, setActiveView] = useState<PortalView>("accounts")
     const [toast, setToast] = useState<ToastState | null>(null)
     const toastCounter = useRef(0)
 
@@ -190,10 +198,32 @@ export default function App() {
                         <div className="page-header">
                             <div>
                                 <span className="page-eyebrow">PLAYER PORTAL</span>
-                                <h1 className="page-title">存档与设备</h1>
+                                <h1 className="page-title">{activeView === "accounts" ? "存档与设备" : "排行榜"}</h1>
                             </div>
                         </div>
 
+                        <div className="tabs portal-nav-tabs" role="tablist" aria-label="功能切换">
+                            <button
+                                type="button"
+                                role="tab"
+                                aria-selected={activeView === "accounts"}
+                                className={`tab${activeView === "accounts" ? " active" : ""}`}
+                                onClick={() => setActiveView("accounts")}
+                            >
+                                存档与设备
+                            </button>
+                            <button
+                                type="button"
+                                role="tab"
+                                aria-selected={activeView === "leaderboards"}
+                                className={`tab${activeView === "leaderboards" ? " active" : ""}`}
+                                onClick={() => setActiveView("leaderboards")}
+                            >
+                                排行榜
+                            </button>
+                        </div>
+
+                        {activeView === "accounts" ? (
                         <div className="sections">
                             <section aria-labelledby="accounts-heading">
                                 <div className="section-head">
@@ -253,6 +283,13 @@ export default function App() {
                                 )}
                             </section>
                         </div>
+                        ) : (
+                            <LeaderboardPanel
+                                accounts={overview.accounts}
+                                notify={notify}
+                                onUnauthorized={handleUnauthorized}
+                            />
+                        )}
                     </main>
                 </div>
             )}
@@ -1504,6 +1541,699 @@ function SelectorExchangeModal({ account, notify, onClose, onRedeemed, onUnautho
                         </div>
                     </>
                 ) : null}
+            </div>
+        </div>
+    )
+}
+
+const CLEAR_RANK_LABELS: Readonly<Record<number, string>> = {
+    1: "C",
+    2: "B",
+    3: "A",
+    4: "S",
+    5: "S+",
+    6: "SS",
+}
+
+const PARTY_CATEGORY_OPTIONS: readonly { value: number; label: string; maxGroups: number }[] = [
+    { value: 1, label: "常规编队（1-12组）", maxGroups: 12 },
+    { value: 3, label: "领主共斗编队（1-12组）", maxGroups: 12 },
+    { value: 2, label: "战阵编队（1-6组）", maxGroups: 6 },
+    { value: 4, label: "活动/狂热编队（1-6组）", maxGroups: 6 },
+]
+
+function formatElapsedTime(ms: number): string {
+    if (!Number.isFinite(ms) || ms <= 0) return "--"
+    const totalMs = Math.round(ms)
+    const minutes = Math.floor(totalMs / 60_000)
+    const seconds = Math.floor((totalMs % 60_000) / 1000)
+    const millis = totalMs % 1000
+    return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}.${String(millis).padStart(3, "0")}`
+}
+
+function formatClearRank(clearRank: number | null): string | null {
+    if (clearRank === null) return null
+    return CLEAR_RANK_LABELS[clearRank] ?? `R${clearRank}`
+}
+
+function formatPartyPlainText(questName: string, entry: PortalLeaderboardEntry): string {
+    const lines = [
+        `【${questName}】#${entry.rank} ${entry.playerName} · ${formatElapsedTime(entry.elapsedTimeMs)}`,
+    ]
+    if (!entry.party) {
+        if (entry.leader) lines.push(`队长：${entry.leader.name}`)
+        lines.push("（暂无完整阵容快照）")
+        return lines.join("\n")
+    }
+    const labelOf = (slot: { name: string } | null) => slot?.name ?? "空"
+    for (let i = 0; i < 3; i += 1) {
+        lines.push(
+            `${i + 1}号位：${labelOf(entry.party.characters[i])} / 副 ${labelOf(entry.party.unisonCharacters[i])} / 装 ${labelOf(entry.party.equipments[i])} / 珠 ${labelOf(entry.party.abilitySouls[i])}`,
+        )
+    }
+    return lines.join("\n")
+}
+
+async function copyTextSafe(text: string): Promise<boolean> {
+    if (navigator.clipboard?.writeText) {
+        try {
+            await navigator.clipboard.writeText(text)
+            return true
+        } catch { /* fallback below */ }
+    }
+    try {
+        const textarea = document.createElement("textarea")
+        textarea.value = text
+        textarea.setAttribute("readonly", "")
+        textarea.style.position = "fixed"
+        textarea.style.opacity = "0"
+        document.body.appendChild(textarea)
+        textarea.select()
+        const ok = document.execCommand("copy")
+        document.body.removeChild(textarea)
+        return ok
+    } catch {
+        return false
+    }
+}
+
+function missingKindLabel(kind: PortalCopyLeaderboardPartyResult["missing"][number]["kind"], slot: number): string {
+    switch (kind) {
+        case "character": return `主位${slot}`
+        case "unison": return `副位${slot}`
+        case "equipment": return `装备${slot}`
+        case "ability_soul": return `魂珠${slot}`
+    }
+}
+
+function missingReasonLabel(reason: PortalCopyLeaderboardPartyResult["missing"][number]["reason"]): string {
+    switch (reason) {
+        case "not_owned": return "未拥有"
+        case "duplicate": return "重复跳过"
+        case "shortage": return "数量不足"
+    }
+}
+
+function LeaderboardPanel({ accounts, notify, onUnauthorized }: {
+    accounts: PortalAccount[]
+    notify: Notify
+    onUnauthorized: () => void
+}) {
+    const [catalog, setCatalog] = useState<PortalLeaderboardCatalog | null>(null)
+    const [catalogLoading, setCatalogLoading] = useState(true)
+    const [catalogError, setCatalogError] = useState<string | null>(null)
+    const [groupKey, setGroupKey] = useState<PortalLeaderboardGroup["key"]>("ranking_event")
+    const [subGroupFilter, setSubGroupFilter] = useState<string>("全部")
+    const [selectedQuest, setSelectedQuest] = useState<{ section: number; questId: number } | null>(null)
+    const [detail, setDetail] = useState<PortalLeaderboardDetail | null>(null)
+    const [detailLoading, setDetailLoading] = useState(false)
+    const [detailError, setDetailError] = useState<string | null>(null)
+    const [copyTarget, setCopyTarget] = useState<{ quest: PortalLeaderboardQuestMeta; entry: PortalLeaderboardEntry } | null>(null)
+
+    const loadCatalog = useCallback(async (preserveSelection = true) => {
+        setCatalogLoading(true)
+        setCatalogError(null)
+        try {
+            const next = await portalApi.getLeaderboards()
+            setCatalog(next)
+            if (!preserveSelection) return
+            setSelectedQuest(current => {
+                if (current !== null) return current
+                const firstQuest = next.groups[0]?.quests[0] ?? null
+                return firstQuest ? { section: firstQuest.section, questId: firstQuest.questId } : null
+            })
+        } catch (err) {
+            if (err instanceof ApiError && err.status === 401) {
+                onUnauthorized()
+                return
+            }
+            setCatalogError(describeError(err))
+        } finally {
+            setCatalogLoading(false)
+        }
+    }, [onUnauthorized])
+
+    useEffect(() => {
+        void loadCatalog(true)
+    }, [loadCatalog])
+
+    const activeGroup = useMemo(() => {
+        return catalog?.groups.find(g => g.key === groupKey) ?? null
+    }, [catalog, groupKey])
+
+    const subGroups = useMemo(() => {
+        if (!activeGroup || activeGroup.key !== "challenge_dungeon") return []
+        return ["全部", ...Array.from(new Set(activeGroup.quests.map(q => q.subGroup)))]
+    }, [activeGroup])
+
+    const visibleQuests = useMemo(() => {
+        if (!activeGroup) return []
+        if (activeGroup.key !== "challenge_dungeon" || subGroupFilter === "全部") {
+            return activeGroup.quests
+        }
+        return activeGroup.quests.filter(q => q.subGroup === subGroupFilter)
+    }, [activeGroup, subGroupFilter])
+
+    const switchGroup = (nextKey: PortalLeaderboardGroup["key"]) => {
+        setGroupKey(nextKey)
+        setSubGroupFilter("全部")
+        const nextGroup = catalog?.groups.find(g => g.key === nextKey)
+        const first = nextGroup?.quests[0] ?? null
+        setSelectedQuest(first ? { section: first.section, questId: first.questId } : null)
+    }
+
+    const loadDetail = useCallback(async (section: number, questId: number) => {
+        setDetailLoading(true)
+        setDetailError(null)
+        try {
+            const next = await portalApi.getLeaderboardDetail(section, questId, 50)
+            setDetail(next)
+        } catch (err) {
+            if (err instanceof ApiError && err.status === 401) {
+                onUnauthorized()
+                return
+            }
+            setDetailError(describeError(err))
+            setDetail(null)
+        } finally {
+            setDetailLoading(false)
+        }
+    }, [onUnauthorized])
+
+    useEffect(() => {
+        if (!selectedQuest) {
+            setDetail(null)
+            return
+        }
+        void loadDetail(selectedQuest.section, selectedQuest.questId)
+    }, [selectedQuest, loadDetail])
+
+    const handleCopyText = async (questName: string, entry: PortalLeaderboardEntry) => {
+        const ok = await copyTextSafe(formatPartyPlainText(questName, entry))
+        notify(ok ? "success" : "error", ok ? "已复制阵容文本" : "复制失败，请手动选中文本")
+    }
+
+    const hasLegacyOnlyEntries = detail ? detail.entries.some(entry => !entry.hasPartySnapshot) : false
+
+    if (catalogLoading && !catalog) {
+        return <div className="empty">正在加载排行榜目录…</div>
+    }
+    if (catalogError && !catalog) {
+        return (
+            <div className="lb-error-box">
+                <p className="form-error" role="alert">{catalogError}</p>
+                <button type="button" className="btn btn-sm" onClick={() => void loadCatalog(true)}>
+                    重试
+                </button>
+            </div>
+        )
+    }
+    if (!catalog) return null
+
+    return (
+        <div className="lb-panel">
+            <div className="card lb-controls">
+                <div className="lb-group-row">
+                    <div className="filter-group" role="tablist" aria-label="榜单分类">
+                        {catalog.groups.map(group => (
+                            <button
+                                key={group.key}
+                                type="button"
+                                role="tab"
+                                aria-selected={group.key === groupKey}
+                                className={`filter-chip lb-group-chip${group.key === groupKey ? " active" : ""}`}
+                                onClick={() => switchGroup(group.key)}
+                            >
+                                {group.label}
+                                <span className="lb-chip-count">{group.quests.length}</span>
+                            </button>
+                        ))}
+                    </div>
+                    {selectedQuest && (
+                        <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => {
+                                void loadCatalog(false)
+                                void loadDetail(selectedQuest.section, selectedQuest.questId)
+                            }}
+                            disabled={detailLoading}
+                        >
+                            {detailLoading ? "刷新中" : "刷新榜单"}
+                        </button>
+                    )}
+                </div>
+
+                {subGroups.length > 0 && (
+                    <div className="filter-group" aria-label="迷宫分区筛选">
+                        {subGroups.map(name => (
+                            <button
+                                key={name}
+                                type="button"
+                                className={`filter-chip${subGroupFilter === name ? " active" : ""}`}
+                                onClick={() => {
+                                    setSubGroupFilter(name)
+                                    const filtered = name === "全部"
+                                        ? activeGroup?.quests ?? []
+                                        : (activeGroup?.quests ?? []).filter(q => q.subGroup === name)
+                                    if (filtered.length > 0 && !filtered.some(q => q.section === selectedQuest?.section && q.questId === selectedQuest?.questId)) {
+                                        setSelectedQuest({ section: filtered[0].section, questId: filtered[0].questId })
+                                    }
+                                }}
+                            >
+                                {name}
+                            </button>
+                        ))}
+                    </div>
+                )}
+
+                {groupKey === "ranking_event" ? (
+                    <div className="lb-quest-pills" role="listbox" aria-label="试炼关卡">
+                        {visibleQuests.map(quest => {
+                            const active = selectedQuest?.section === quest.section && selectedQuest?.questId === quest.questId
+                            return (
+                                <button
+                                    key={`${quest.section}:${quest.questId}`}
+                                    type="button"
+                                    role="option"
+                                    aria-selected={active}
+                                    className={`ticket-pill${active ? " active" : ""}`}
+                                    onClick={() => setSelectedQuest({ section: quest.section, questId: quest.questId })}
+                                >
+                                    <span>{quest.name}</span>
+                                    <span className="ticket-pill-count">{quest.entryCount}</span>
+                                </button>
+                            )
+                        })}
+                    </div>
+                ) : (
+                    <label className="field">
+                        <span>选择迷宫关卡</span>
+                        <select
+                            className="lb-select"
+                            value={selectedQuest ? `${selectedQuest.section}:${selectedQuest.questId}` : ""}
+                            onChange={event => {
+                                const [sec, qid] = event.target.value.split(":").map(Number)
+                                if (Number.isSafeInteger(sec) && Number.isSafeInteger(qid)) {
+                                    setSelectedQuest({ section: sec, questId: qid })
+                                }
+                            }}
+                        >
+                            {visibleQuests.map(quest => (
+                                <option key={`${quest.section}:${quest.questId}`} value={`${quest.section}:${quest.questId}`}>
+                                    [{quest.subGroup}] {quest.name}（{quest.entryCount} 人 / {quest.snapshotCount} 套可抄）
+                                </option>
+                            ))}
+                        </select>
+                    </label>
+                )}
+            </div>
+
+            {detailLoading && !detail ? (
+                <div className="empty">正在加载榜单记录…</div>
+            ) : detailError ? (
+                <div className="lb-error-box">
+                    <p className="form-error" role="alert">{detailError}</p>
+                </div>
+            ) : detail ? (
+                <div className="lb-list-wrap">
+                    <div className="lb-meta-bar">
+                        <div>
+                            <h2 className="lb-quest-title">{detail.quest.name}</h2>
+                            <span className="lb-quest-sub">
+                                共 {detail.quest.entryCount} 名玩家上榜 · {detail.quest.snapshotCount} 套可抄阵容
+                            </span>
+                        </div>
+                    </div>
+
+                    {hasLegacyOnlyEntries && (
+                        <p className="lb-notice">
+                            部分早期通关记录未保存完整阵容快照，重新通关后即可支持一键抄作业。
+                        </p>
+                    )}
+
+                    {detail.entries.length === 0 ? (
+                        <div className="empty">该关卡暂无通关记录，欢迎成为首位上榜玩家</div>
+                    ) : (
+                        <div className="lb-entries">
+                            {detail.entries.map(entry => {
+                                const rankBadge = formatClearRank(entry.clearRank)
+                                const snapshotDiffers = entry.snapshotElapsedTimeMs !== null
+                                    && entry.snapshotElapsedTimeMs !== entry.elapsedTimeMs
+                                return (
+                                    <article key={entry.playerId} className={`card lb-entry${entry.rank <= 3 ? ` lb-top-${entry.rank}` : ""}`}>
+                                        <div className="lb-entry-head">
+                                            <div className="lb-entry-player">
+                                                <span className={`lb-rank-badge rank-${entry.rank <= 3 ? entry.rank : "other"}`}>
+                                                    #{entry.rank}
+                                                </span>
+                                                <div className="lb-player-info">
+                                                    <span className="lb-player-name">{entry.playerName}</span>
+                                                    <span className="lb-player-sub">Rank {entry.rankLevel}</span>
+                                                </div>
+                                            </div>
+                                            <div className="lb-entry-score">
+                                                <span className="lb-time">{formatElapsedTime(entry.elapsedTimeMs)}</span>
+                                                <div className="lb-score-meta">
+                                                    {rankBadge && <span className="lb-clear-rank">{rankBadge}</span>}
+                                                    <span>{entry.score.toLocaleString()} 分</span>
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        {entry.party ? (
+                                            <div className="lb-party-grid">
+                                                {[0, 1, 2].map(index => {
+                                                    const main = entry.party!.characters[index]
+                                                    const unison = entry.party!.unisonCharacters[index]
+                                                    const equip = entry.party!.equipments[index]
+                                                    const soul = entry.party!.abilitySouls[index]
+                                                    const mainElem = main ? ELEMENT_BY_ID.get(main.element) : null
+                                                    const unisonElem = unison ? ELEMENT_BY_ID.get(unison.element) : null
+                                                    return (
+                                                        <div key={index} className="lb-party-col">
+                                                            <div className="lb-slot-row lb-slot-main">
+                                                                <span className="lb-slot-tag">{index + 1}主</span>
+                                                                {main ? (
+                                                                    <>
+                                                                        <span className={`elem-tag elem-${mainElem?.tone ?? "dark"}`}>
+                                                                            {mainElem?.label ?? "?"}
+                                                                        </span>
+                                                                        <span className="lb-unit-name">{main.name}</span>
+                                                                    </>
+                                                                ) : (
+                                                                    <span className="lb-empty-slot">空</span>
+                                                                )}
+                                                            </div>
+                                                            <div className="lb-slot-row">
+                                                                <span className="lb-slot-tag">副</span>
+                                                                {unison ? (
+                                                                    <>
+                                                                        <span className={`elem-tag elem-${unisonElem?.tone ?? "dark"}`}>
+                                                                            {unisonElem?.label ?? "?"}
+                                                                        </span>
+                                                                        <span className="lb-unit-name">{unison.name}</span>
+                                                                    </>
+                                                                ) : (
+                                                                    <span className="lb-empty-slot">空</span>
+                                                                )}
+                                                            </div>
+                                                            <div className="lb-slot-row">
+                                                                <span className="lb-slot-tag">装</span>
+                                                                <span className={equip ? "lb-unit-name" : "lb-empty-slot"}>
+                                                                    {equip ? equip.name : "空"}
+                                                                </span>
+                                                            </div>
+                                                            <div className="lb-slot-row">
+                                                                <span className="lb-slot-tag">珠</span>
+                                                                <span className={soul ? "lb-unit-name" : "lb-empty-slot"}>
+                                                                    {soul ? soul.name : "空"}
+                                                                </span>
+                                                            </div>
+                                                        </div>
+                                                    )
+                                                })}
+                                            </div>
+                                        ) : (
+                                            <div className="lb-legacy-row">
+                                                <span>
+                                                    队长：{entry.leader ? `${entry.leader.name}` : "未知"}
+                                                </span>
+                                                <span className="lb-legacy-tag">暂无完整阵容快照</span>
+                                            </div>
+                                        )}
+
+                                        <div className="lb-entry-foot">
+                                            <span className="lb-foot-note">
+                                                {snapshotDiffers
+                                                    ? `快照对应耗时 ${formatElapsedTime(entry.snapshotElapsedTimeMs!)}`
+                                                    : entry.recordedAt
+                                                        ? `记录于 ${entry.recordedAt.slice(0, 10)}`
+                                                        : ""}
+                                            </span>
+                                            <div className="lb-entry-actions">
+                                                <button
+                                                    type="button"
+                                                    className="btn btn-sm"
+                                                    onClick={() => void handleCopyText(detail.quest.name, entry)}
+                                                >
+                                                    复制文本
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    className="btn btn-sm btn-primary"
+                                                    disabled={!entry.hasPartySnapshot || accounts.length === 0}
+                                                    title={
+                                                        !entry.hasPartySnapshot
+                                                            ? "暂无完整阵容快照"
+                                                            : accounts.length === 0
+                                                                ? "请先在「存档与设备」中绑定存档"
+                                                                : "写入指定编队槽位"
+                                                    }
+                                                    onClick={() => setCopyTarget({ quest: detail.quest, entry })}
+                                                >
+                                                    一键抄作业
+                                                </button>
+                                            </div>
+                                        </div>
+                                    </article>
+                                )
+                            })}
+                        </div>
+                    )}
+                </div>
+            ) : null}
+
+            {copyTarget && (
+                <CopyPartyModal
+                    quest={copyTarget.quest}
+                    entry={copyTarget.entry}
+                    accounts={accounts}
+                    notify={notify}
+                    onClose={() => setCopyTarget(null)}
+                    onUnauthorized={() => {
+                        setCopyTarget(null)
+                        onUnauthorized()
+                    }}
+                />
+            )}
+        </div>
+    )
+}
+
+function CopyPartyModal({ quest, entry, accounts, notify, onClose, onUnauthorized }: {
+    quest: PortalLeaderboardQuestMeta
+    entry: PortalLeaderboardEntry
+    accounts: PortalAccount[]
+    notify: Notify
+    onClose: () => void
+    onUnauthorized: () => void
+}) {
+    const defaultAccount = accounts.find(a => !a.isInActiveRoom) ?? accounts[0]
+    const [gameAccountId, setGameAccountId] = useState<number>(defaultAccount?.gameAccountId ?? 0)
+    const [partyCategory, setPartyCategory] = useState<number>(1)
+    const [groupId, setGroupId] = useState<number>(1)
+    const [slot, setSlot] = useState<number>(1)
+    const [busy, setBusy] = useState(false)
+    const [error, setError] = useState<string | null>(null)
+    const [result, setResult] = useState<PortalCopyLeaderboardPartyResult | null>(null)
+
+    const selectedAccount = accounts.find(a => a.gameAccountId === gameAccountId) ?? null
+    const categoryOption = PARTY_CATEGORY_OPTIONS.find(o => o.value === partyCategory) ?? PARTY_CATEGORY_OPTIONS[0]
+
+    useEffect(() => {
+        if (groupId > categoryOption.maxGroups) setGroupId(1)
+    }, [categoryOption.maxGroups, groupId])
+
+    useEffect(() => {
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === "Escape" && !busy) onClose()
+        }
+        window.addEventListener("keydown", onKeyDown)
+        return () => window.removeEventListener("keydown", onKeyDown)
+    }, [busy, onClose])
+
+    const handleSubmit = async (event: FormEvent) => {
+        event.preventDefault()
+        if (!selectedAccount) {
+            setError("请选择目标存档")
+            return
+        }
+        setBusy(true)
+        setError(null)
+        try {
+            const res = await portalApi.copyLeaderboardParty({
+                gameAccountId: selectedAccount.gameAccountId,
+                section: quest.section,
+                questId: quest.questId,
+                sourcePlayerId: entry.playerId,
+                partyCategory,
+                groupId,
+                slot,
+            })
+            setResult(res)
+            notify(
+                "success",
+                res.allOwned
+                    ? `已完整写入第 ${res.groupId} 组 · ${res.slot} 号位`
+                    : `已写入可用阵容（跳过 ${res.missing.length} 项缺项）`,
+            )
+        } catch (err) {
+            if (err instanceof ApiError && err.status === 401) {
+                onUnauthorized()
+                return
+            }
+            setError(describeError(err))
+        } finally {
+            setBusy(false)
+        }
+    }
+
+    return (
+        <div
+            className="modal-backdrop"
+            role="presentation"
+            onMouseDown={event => {
+                if (event.target === event.currentTarget && !busy) onClose()
+            }}
+        >
+            <div className="modal" role="dialog" aria-modal="true" aria-labelledby="copy-party-title">
+                <div className="modal-head">
+                    <h2 id="copy-party-title" className="modal-title">
+                        一键抄作业 · {quest.name}
+                    </h2>
+                    <button
+                        type="button"
+                        className="icon-btn"
+                        aria-label="关闭"
+                        onClick={onClose}
+                        disabled={busy}
+                    >
+                        ×
+                    </button>
+                </div>
+
+                {result ? (
+                    <div className="copy-result">
+                        <p className="copy-result-head">
+                            已写入 <strong>{result.partyName}</strong>（第 {result.groupId} 组 · {result.slot} 号位）：
+                            主位 {result.copied.characters}、副位 {result.copied.unisonCharacters}、装备 {result.copied.equipments}、魂珠 {result.copied.abilitySouls}。
+                        </p>
+                        {result.missing.length > 0 && (
+                            <div className="copy-missing-box">
+                                <p className="copy-missing-title">以下缺项已置空跳过（{result.missing.length} 项）：</p>
+                                <ul className="copy-missing-list">
+                                    {result.missing.map((item, idx) => (
+                                        <li key={`${item.kind}-${item.slot}-${idx}`}>
+                                            {missingKindLabel(item.kind, item.slot)}：{item.name}（{missingReasonLabel(item.reason)}）
+                                        </li>
+                                    ))}
+                                </ul>
+                            </div>
+                        )}
+                        <p className="lb-notice">
+                            若游戏客户端正在运行，请重新进入编队界面或大退重开游戏查看最新阵容。
+                        </p>
+                        <div className="modal-actions">
+                            <button type="button" className="btn btn-primary" onClick={onClose}>
+                                完成
+                            </button>
+                        </div>
+                    </div>
+                ) : (
+                    <form className="form" onSubmit={event => void handleSubmit(event)}>
+                        <p className="copy-source-note">
+                            来源：<strong>#{entry.rank} {entry.playerName}</strong>（{formatElapsedTime(entry.elapsedTimeMs)}）。
+                            将覆盖目标槽位现有编队；若缺少部分角色、装备或魂珠，将跳过缺项置空并列出明细。
+                        </p>
+
+                        <label className="field">
+                            <span>目标存档</span>
+                            <select
+                                className="lb-select"
+                                value={gameAccountId}
+                                onChange={event => setGameAccountId(Number(event.target.value))}
+                                disabled={busy}
+                            >
+                                {accounts.map(account => (
+                                    <option key={account.gameAccountId} value={account.gameAccountId}>
+                                        {friendlyAccountName(account)}（#{account.gameAccountId}）
+                                        {account.isInActiveRoom ? " · 共斗房中" : ""}
+                                    </option>
+                                ))}
+                            </select>
+                        </label>
+
+                        <label className="field">
+                            <span>编队分类</span>
+                            <select
+                                className="lb-select"
+                                value={partyCategory}
+                                onChange={event => setPartyCategory(Number(event.target.value))}
+                                disabled={busy}
+                            >
+                                {PARTY_CATEGORY_OPTIONS.map(option => (
+                                    <option key={option.value} value={option.value}>
+                                        {option.label}
+                                    </option>
+                                ))}
+                            </select>
+                        </label>
+
+                        <div className="copy-slot-grid">
+                            <label className="field">
+                                <span>编队分组</span>
+                                <select
+                                    className="lb-select"
+                                    value={groupId}
+                                    onChange={event => setGroupId(Number(event.target.value))}
+                                    disabled={busy}
+                                >
+                                    {Array.from({ length: categoryOption.maxGroups }, (_, idx) => idx + 1).map(num => (
+                                        <option key={num} value={num}>
+                                            第 {num} 组
+                                        </option>
+                                    ))}
+                                </select>
+                            </label>
+                            <label className="field">
+                                <span>槽位</span>
+                                <select
+                                    className="lb-select"
+                                    value={slot}
+                                    onChange={event => setSlot(Number(event.target.value))}
+                                    disabled={busy}
+                                >
+                                    {Array.from({ length: 10 }, (_, idx) => idx + 1).map(num => (
+                                        <option key={num} value={num}>
+                                            {num} 号位
+                                        </option>
+                                    ))}
+                                </select>
+                            </label>
+                        </div>
+
+                        {selectedAccount?.isInActiveRoom && (
+                            <p className="form-error" role="alert">
+                                该存档正在共斗房间中，请先退出房间后再抄作业
+                            </p>
+                        )}
+                        {error && <p className="form-error" role="alert">{error}</p>}
+
+                        <div className="modal-actions">
+                            <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>
+                                取消
+                            </button>
+                            <button
+                                type="submit"
+                                className="btn btn-primary"
+                                disabled={busy || !selectedAccount || selectedAccount.isInActiveRoom}
+                            >
+                                {busy ? "写入中…" : `写入第 ${groupId} 组 · ${slot} 号位`}
+                            </button>
+                        </div>
+                    </form>
+                )}
             </div>
         </div>
     )

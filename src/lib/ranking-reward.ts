@@ -139,6 +139,13 @@ export function getRankingEventQuestId(eventId: number): number | undefined {
     return rankingEventIdQuestMap[eventId]
 }
 
+export function getRankingEventEntries(): readonly { readonly eventId: number; readonly questId: number }[] {
+    return Object.entries(rankingEventIdQuestMap).map(([eventId, questId]) => ({
+        eventId: Number(eventId),
+        questId,
+    }))
+}
+
 /**
  * 档位选行:复刻客户端 getRankRating 的比较方向(首个 border >= p/100,
  * 溢出取最低档)。输入的 rankPercentage 必须与下发给客户端的摘要同源。
