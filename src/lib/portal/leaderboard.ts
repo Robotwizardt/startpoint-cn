@@ -13,6 +13,10 @@ import {
     getPlayerQuestBestPartySync,
     getQuestLeaderboardCountsSync,
     listQuestLeaderboardRowsSync,
+    normalizeQuestLeaderboardMode,
+    normalizeQuestLeaderboardSection,
+    questLeaderboardCountKey,
+    type QuestLeaderboardMode,
 } from "../../data/domains/quest-leaderboard"
 import {
     getContentSnapshot,
@@ -36,12 +40,14 @@ import { getRankDegree } from "../stamina"
 import { QuestCategory } from "../types"
 import { PortalError, isAccountInActiveMultiRoom } from "./service"
 
-export type LeaderboardGroupKey = "ranking_event" | "challenge_dungeon"
+export type LeaderboardGroupKey = "ranking_event" | "boss_battle" | "advent_event" | "challenge_dungeon"
+export type LeaderboardQuestMode = QuestLeaderboardMode
 
 export interface PortalLeaderboardQuestMeta {
     readonly section: number
     readonly questId: number
     readonly group: LeaderboardGroupKey
+    readonly mode: LeaderboardQuestMode
     readonly subGroup: string
     readonly name: string
     readonly eventId: number | null
@@ -144,6 +150,7 @@ interface StaticQuestDefinition {
     readonly section: number
     readonly questId: number
     readonly group: LeaderboardGroupKey
+    readonly mode: LeaderboardQuestMode
     readonly subGroup: string
     readonly name: string
     readonly eventId: number | null
@@ -161,8 +168,17 @@ const PRIORITY_RANKING_EVENT_ID = 3 // 旋风试炼
 
 const catalogByRepository = new WeakMap<ReadonlyContentRepository, StaticLeaderboardCatalog>()
 
-function questKey(section: number, questId: number): string {
-    return `${section}:${questId}`
+function questKey(section: number, questId: number, mode: QuestLeaderboardMode = "solo"): string {
+    return `${section}:${questId}:${mode}`
+}
+
+function resolveElement(rawElement: unknown): number | null {
+    return typeof rawElement === "number"
+        && Number.isSafeInteger(rawElement)
+        && rawElement >= 0
+        && rawElement <= 5
+        ? rawElement
+        : null
 }
 
 function resolveChallengeSubGroup(questId: number): string {
@@ -176,14 +192,19 @@ function resolveChallengeSubGroup(questId: number): string {
 function buildStaticCatalog(repository: ReadonlyContentRepository): StaticLeaderboardCatalog {
     const eventRows = repository.table<readonly RawEventActivityRow[]>("event_activity.json")
     const rankingActivityById = new Map<number, { name: string; startTime: string }>()
+    const adventActivityById = new Map<number, string>()
     for (const row of eventRows) {
-        if (row?.family !== "ranking_event") continue
         if (typeof row.eventId !== "number" || !Number.isSafeInteger(row.eventId)) continue
-        const name = typeof row.name === "string" && row.name.trim() !== ""
-            ? row.name.trim()
-            : `试炼 #${row.eventId}`
-        const startTime = typeof row.startTime === "string" ? row.startTime : ""
-        rankingActivityById.set(row.eventId, { name, startTime })
+        if (row.family === "ranking_event") {
+            const name = typeof row.name === "string" && row.name.trim() !== ""
+                ? row.name.trim()
+                : `试炼 #${row.eventId}`
+            const startTime = typeof row.startTime === "string" ? row.startTime : ""
+            rankingActivityById.set(row.eventId, { name, startTime })
+        } else if (row.family === "advent_event") {
+            const name = typeof row.name === "string" ? row.name.trim() : ""
+            if (name !== "") adventActivityById.set(row.eventId, name)
+        }
     }
 
     const rankingEntries = getRankingEventEntries()
@@ -206,6 +227,7 @@ function buildStaticCatalog(repository: ReadonlyContentRepository): StaticLeader
         section: QuestCategory.RANKING_EVENT_SINGLE,
         questId: entry.questId,
         group: "ranking_event",
+        mode: "solo",
         subGroup: entry.eventId === PRIORITY_RANKING_EVENT_ID ? "当前关注" : "历期试炼",
         name: entry.name,
         eventId: entry.eventId,
@@ -242,6 +264,7 @@ function buildStaticCatalog(repository: ReadonlyContentRepository): StaticLeader
             section: QuestCategory.CHALLENGE_DUNGEON_EVENT,
             questId,
             group: "challenge_dungeon",
+            mode: "solo",
             subGroup: resolveChallengeSubGroup(questId),
             name: displayName,
             eventId: null,
@@ -251,9 +274,89 @@ function buildStaticCatalog(repository: ReadonlyContentRepository): StaticLeader
         }
     })
 
-    const list = Object.freeze([...rankingDefs, ...challengeDefs])
+    const bossTable = repository.table<Record<string, { readonly element?: unknown }>>(
+        "boss_battle_quest.json",
+    )
+    const bossIds = Object.keys(bossTable)
+        .map(id => Number(id))
+        .filter(id => Number.isSafeInteger(id) && id > 0)
+        .sort((a, b) => a - b)
+    const bossBaseNames = bossIds.map(id => {
+        const rawName = questLookup[`${QuestCategory.BOSS_BATTLE}_${id}`]
+        return typeof rawName === "string" && rawName.trim() !== ""
+            ? rawName.trim()
+            : `领主 #${id}`
+    })
+    const bossNameCounts = new Map<string, number>()
+    for (const name of bossBaseNames) {
+        bossNameCounts.set(name, (bossNameCounts.get(name) ?? 0) + 1)
+    }
+    const bossDefs: StaticQuestDefinition[] = []
+    bossIds.forEach((questId, index) => {
+        const baseName = bossBaseNames[index]
+        const displayName = (bossNameCounts.get(baseName) ?? 0) > 1
+            ? `${baseName} (#${questId})`
+            : baseName
+        const element = resolveElement(bossTable[String(questId)]?.element)
+        for (const mode of ["solo", "multi"] as const) {
+            bossDefs.push({
+                section: QuestCategory.BOSS_BATTLE,
+                questId,
+                group: "boss_battle",
+                mode,
+                subGroup: mode === "solo" ? "单人" : "多人",
+                name: displayName,
+                eventId: null,
+                element,
+            })
+        }
+    })
+
+    const adventTable = repository.table<Record<string, { readonly element?: unknown }>>(
+        "advent_event_quest.json",
+    )
+    const adventIds = Object.keys(adventTable)
+        .map(id => Number(id))
+        .filter(id => Number.isSafeInteger(id) && id > 0)
+        .sort((a, b) => a - b)
+    const adventEntries = adventIds.map(questId => {
+        const rawName = questLookup[`${QuestCategory.ADVENT_EVENT_SINGLE}_${questId}`]
+        const baseName = typeof rawName === "string" && rawName.trim() !== ""
+            ? rawName.trim()
+            : `降临 #${questId}`
+        const eventId = Math.floor(questId / 1000)
+        const eventName = adventActivityById.get(eventId)
+        const displayBase = eventName ? `${eventName} · ${baseName}` : baseName
+        return { questId, eventId, displayBase, element: resolveElement(adventTable[String(questId)]?.element) }
+    })
+    const adventNameCounts = new Map<string, number>()
+    for (const entry of adventEntries) {
+        adventNameCounts.set(entry.displayBase, (adventNameCounts.get(entry.displayBase) ?? 0) + 1)
+    }
+    const adventDefs: StaticQuestDefinition[] = []
+    for (const entry of adventEntries) {
+        const displayName = (adventNameCounts.get(entry.displayBase) ?? 0) > 1
+            ? `${entry.displayBase} (#${entry.questId})`
+            : entry.displayBase
+        for (const mode of ["solo", "multi"] as const) {
+            adventDefs.push({
+                section: mode === "solo"
+                    ? QuestCategory.ADVENT_EVENT_SINGLE
+                    : QuestCategory.ADVENT_EVENT_MULTI,
+                questId: entry.questId,
+                group: "advent_event",
+                mode,
+                subGroup: mode === "solo" ? "单人" : "多人",
+                name: displayName,
+                eventId: entry.eventId,
+                element: entry.element,
+            })
+        }
+    }
+
+    const list = Object.freeze([...rankingDefs, ...bossDefs, ...adventDefs, ...challengeDefs])
     const byKey = new Map<string, StaticQuestDefinition>()
-    for (const def of list) byKey.set(questKey(def.section, def.questId), def)
+    for (const def of list) byKey.set(questKey(def.section, def.questId, def.mode), def)
     return Object.freeze({ list, byKey })
 }
 
@@ -281,8 +384,14 @@ function assertOwnedBoundAccount(webUserId: number, gameAccountId: number) {
     return bound
 }
 
-function requireQuestDefinition(section: number, questId: number): StaticQuestDefinition {
-    const def = getStaticCatalog().byKey.get(questKey(section, questId))
+function requireQuestDefinition(
+    section: number,
+    questId: number,
+    mode: QuestLeaderboardMode = "solo",
+): StaticQuestDefinition {
+    const normalizedMode = normalizeQuestLeaderboardMode(mode)
+    const normalizedSection = normalizeQuestLeaderboardSection(section, normalizedMode)
+    const def = getStaticCatalog().byKey.get(questKey(normalizedSection, questId, normalizedMode))
     if (!def) {
         throw new PortalError(400, "INVALID_QUEST", "该关卡不在排行榜开放范围内")
     }
@@ -332,24 +441,32 @@ export function getPortalLeaderboardCatalog(): PortalLeaderboardCatalog {
     const staticCatalog = getStaticCatalog()
     const counts = getQuestLeaderboardCountsSync()
 
-    const rankingQuests: PortalLeaderboardQuestMeta[] = []
-    const challengeQuests: PortalLeaderboardQuestMeta[] = []
+    const questsByGroup: Record<LeaderboardGroupKey, PortalLeaderboardQuestMeta[]> = {
+        ranking_event: [],
+        boss_battle: [],
+        advent_event: [],
+        challenge_dungeon: [],
+    }
 
     for (const def of staticCatalog.list) {
-        const count = counts.get(questKey(def.section, def.questId))
+        const count = counts.get(questLeaderboardCountKey(def.section, def.questId, def.mode))
+        const snapshotCount = count?.withSnapshot ?? 0
+        const snapshotOnly = def.group === "boss_battle" || def.group === "advent_event"
+        if (snapshotOnly && snapshotCount === 0) continue
         const meta: PortalLeaderboardQuestMeta = {
             ...def,
-            entryCount: count?.total ?? 0,
-            snapshotCount: count?.withSnapshot ?? 0,
+            entryCount: snapshotOnly ? snapshotCount : (count?.total ?? 0),
+            snapshotCount,
         }
-        if (def.group === "ranking_event") rankingQuests.push(meta)
-        else challengeQuests.push(meta)
+        questsByGroup[def.group].push(meta)
     }
 
     return {
         groups: [
-            { key: "ranking_event", label: "试炼", quests: rankingQuests },
-            { key: "challenge_dungeon", label: "摇曳的迷宫", quests: challengeQuests },
+            { key: "ranking_event", label: "试炼", quests: questsByGroup.ranking_event },
+            { key: "boss_battle", label: "领主", quests: questsByGroup.boss_battle },
+            { key: "advent_event", label: "降临", quests: questsByGroup.advent_event },
+            { key: "challenge_dungeon", label: "摇曳的迷宫", quests: questsByGroup.challenge_dungeon },
         ],
     }
 }
@@ -357,9 +474,11 @@ export function getPortalLeaderboardCatalog(): PortalLeaderboardCatalog {
 export function getPortalLeaderboardDetail(input: {
     readonly section: number
     readonly questId: number
+    readonly mode?: QuestLeaderboardMode
     readonly limit?: number
 }): PortalLeaderboardDetail {
-    const def = requireQuestDefinition(input.section, input.questId)
+    const mode = normalizeQuestLeaderboardMode(input.mode)
+    const def = requireQuestDefinition(input.section, input.questId, mode)
     const limit = input.limit === undefined
         ? DEFAULT_LEADERBOARD_LIMIT
         : Math.max(1, Math.min(MAX_LEADERBOARD_LIMIT, Math.floor(input.limit)))
@@ -367,8 +486,10 @@ export function getPortalLeaderboardDetail(input: {
     const repository = getContentSnapshot().repository
     const equipmentLookup = getEquipmentLookupSync()
     const itemLookup = getItemLookupSync()
-    const counts = getQuestLeaderboardCountsSync().get(questKey(def.section, def.questId))
-    const rows = listQuestLeaderboardRowsSync(def.section, def.questId, limit)
+    const counts = getQuestLeaderboardCountsSync().get(
+        questLeaderboardCountKey(def.section, def.questId, def.mode),
+    )
+    const rows = listQuestLeaderboardRowsSync(def.section, def.questId, limit, def.mode)
 
     const entries: PortalLeaderboardEntry[] = rows.map((row, index) => {
         const hasPartySnapshot = row.snapshot_elapsed_time_ms !== null
@@ -436,6 +557,7 @@ export function copyPortalLeaderboardParty(input: {
     readonly gameAccountId: number
     readonly section: number
     readonly questId: number
+    readonly mode?: QuestLeaderboardMode
     readonly sourcePlayerId: number
     readonly partyCategory?: number
     readonly groupId: number
@@ -443,7 +565,8 @@ export function copyPortalLeaderboardParty(input: {
     readonly nowRealDate?: Date
 }): PortalCopyLeaderboardPartyResult {
     assertOwnedBoundAccount(input.webUserId, input.gameAccountId)
-    const questDef = requireQuestDefinition(input.section, input.questId)
+    const mode = normalizeQuestLeaderboardMode(input.mode)
+    const questDef = requireQuestDefinition(input.section, input.questId, mode)
 
     if (!Number.isSafeInteger(input.sourcePlayerId) || input.sourcePlayerId <= 0) {
         throw new PortalError(400, "INVALID_SOURCE_PLAYER", "无效的榜单玩家")
@@ -479,7 +602,12 @@ export function copyPortalLeaderboardParty(input: {
             throw new PortalError(404, "PLAYER_NOT_FOUND", "未找到对应的游戏存档")
         }
 
-        const snapshot = getPlayerQuestBestPartySync(input.sourcePlayerId, input.section, input.questId)
+        const snapshot = getPlayerQuestBestPartySync(
+            input.sourcePlayerId,
+            questDef.section,
+            questDef.questId,
+            questDef.mode,
+        )
         if (snapshot === null) {
             throw new PortalError(404, "PARTY_SNAPSHOT_NOT_FOUND", "该记录暂无可复制的阵容快照")
         }
@@ -608,7 +736,7 @@ export function copyPortalLeaderboardParty(input: {
             gameAccountId: input.gameAccountId,
             deviceId: currentBound.active_device_id,
             action: "copy_leaderboard_party",
-            detail: `section=${input.section};quest=${input.questId};source=${input.sourcePlayerId};category=${partyCategory};group=${input.groupId};slot=${input.slot};missing=${missing.length}`,
+            detail: `section=${input.section};quest=${input.questId};mode=${questDef.mode};source=${input.sourcePlayerId};category=${partyCategory};group=${input.groupId};slot=${input.slot};missing=${missing.length}`,
             createdAt: nowIso,
         })
 

@@ -112,12 +112,14 @@ export interface BindConfirmResult {
     deviceId: number | null
 }
 
-export type LeaderboardGroupKey = "ranking_event" | "challenge_dungeon"
+export type LeaderboardGroupKey = "ranking_event" | "boss_battle" | "advent_event" | "challenge_dungeon"
+export type LeaderboardQuestMode = "solo" | "multi"
 
 export interface PortalLeaderboardQuestMeta {
     section: number
     questId: number
     group: LeaderboardGroupKey
+    mode: LeaderboardQuestMode
     subGroup: string
     name: string
     eventId: number | null
@@ -190,6 +192,7 @@ export interface PortalCopyLeaderboardPartyInput {
     gameAccountId: number
     section: number
     questId: number
+    mode?: LeaderboardQuestMode
     sourcePlayerId: number
     partyCategory: number
     groupId: number
@@ -394,8 +397,8 @@ export const portalApi = {
         }),
     getLeaderboards: () =>
         request<PortalLeaderboardCatalog>("/leaderboards"),
-    getLeaderboardDetail: (section: number, questId: number, limit = 50) =>
-        request<PortalLeaderboardDetail>(`/leaderboards/${section}/${questId}?limit=${limit}`),
+    getLeaderboardDetail: (section: number, questId: number, mode: LeaderboardQuestMode = "solo", limit = 50) =>
+        request<PortalLeaderboardDetail>(`/leaderboards/${section}/${questId}?mode=${mode}&limit=${limit}`),
     copyLeaderboardParty: (input: PortalCopyLeaderboardPartyInput) =>
         request<PortalCopyLeaderboardPartyResult>("/leaderboards/copy-party", {
             method: "POST",

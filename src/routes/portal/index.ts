@@ -76,6 +76,12 @@ function requirePositiveInt(value: unknown, code: string, message: string): numb
     return parsed
 }
 
+function parseLeaderboardMode(value: unknown): "solo" | "multi" | undefined {
+    if (value === undefined || value === null || value === "") return undefined
+    if (value === "solo" || value === "multi") return value
+    throw new PortalError(400, "INVALID_MODE", "无效的排行榜模式")
+}
+
 function issuePortalSession(request: FastifyRequest, reply: FastifyReply, webUserId: number): void {
     const nowMs = getRealNowMs()
     const token = generateSessionToken()
@@ -342,13 +348,14 @@ const portalApiPlugin = async (fastify: FastifyInstance) => {
         const portalUser = requirePortalUser(request, reply)
         if (!portalUser) return
         const params = request.params as { section?: unknown; questId?: unknown }
-        const query = (request.query ?? {}) as { limit?: unknown }
+        const query = (request.query ?? {}) as { limit?: unknown; mode?: unknown }
         const section = requirePositiveInt(params.section, "INVALID_QUEST", "无效的关卡分类")
         const questId = requirePositiveInt(params.questId, "INVALID_QUEST", "无效的关卡编号")
+        const mode = parseLeaderboardMode(query.mode)
         const limit = query.limit === undefined
             ? undefined
             : requirePositiveInt(query.limit, "INVALID_LIMIT", "无效的排行榜条数")
-        return reply.status(200).send(getPortalLeaderboardDetail({ section, questId, limit }))
+        return reply.status(200).send(getPortalLeaderboardDetail({ section, questId, mode, limit }))
     })
 
     fastify.post("/leaderboards/copy-party", { preHandler: rateLimitPreHandler(bindLimiter) }, async (request, reply) => {
@@ -358,6 +365,7 @@ const portalApiPlugin = async (fastify: FastifyInstance) => {
         const gameAccountId = requirePositiveInt(body.gameAccountId, "INVALID_ACCOUNT", "无效的存档编号")
         const section = requirePositiveInt(body.section, "INVALID_QUEST", "无效的关卡分类")
         const questId = requirePositiveInt(body.questId, "INVALID_QUEST", "无效的关卡编号")
+        const mode = parseLeaderboardMode(body.mode)
         const sourcePlayerId = requirePositiveInt(body.sourcePlayerId, "INVALID_SOURCE_PLAYER", "无效的榜单玩家")
         const partyCategory = body.partyCategory === undefined
             ? undefined
@@ -369,6 +377,7 @@ const portalApiPlugin = async (fastify: FastifyInstance) => {
             gameAccountId,
             section,
             questId,
+            mode,
             sourcePlayerId,
             partyCategory,
             groupId,

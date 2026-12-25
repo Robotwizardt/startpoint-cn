@@ -1,4 +1,5 @@
 import { getPlayerSingleQuestProgressSync, incrementPlayerQuestMultiClearSync } from "../../data/domains/quest"
+import { isLeaderboardQuest, recordPlayerQuestBestPartySync } from "../../data/domains/quest-leaderboard"
 import { recordRescueBattleMissionCountersSync } from "../../lib/mission/rescue-battle-counters"
 import { getPlayerSync, updatePlayerSync } from "../../data/domains/player"
 import { getServerGameplaySettingsSync } from "../../data/domains/server-settings"
@@ -379,6 +380,28 @@ export function runMultiplayerSettlementOrchestration(input: MultiplayerSettleme
             if (questCategory === QuestCategory.MAIN) {
                 recordCompletedMainChapterMilestoneSync(input.playerId, questId)
             }
+        }
+        if (questAccomplished && clearTime > 0 && isLeaderboardQuest(questCategory, questId)) {
+            const multiParty = bodyPartyStatistics as {
+                characters?: Array<{ id?: number | null } | null>
+                unison_characters?: Array<{ id?: number | null } | null>
+                equipments?: Array<{ id?: number | null } | null>
+                ability_soul_ids?: Array<number | null>
+            }
+            recordPlayerQuestBestPartySync({
+                playerId: input.playerId,
+                section: questCategory,
+                questId,
+                mode: "multi",
+                elapsedTimeMs: clearTime,
+                score: freshValidation.score,
+                clearRank,
+                characterIds: [0, 1, 2].map(index => multiParty.characters?.[index]?.id ?? null),
+                unisonCharacterIds: [0, 1, 2].map(index => multiParty.unison_characters?.[index]?.id ?? null),
+                equipmentIds: [0, 1, 2].map(index => multiParty.equipments?.[index]?.id ?? null),
+                abilitySoulIds: [0, 1, 2].map(index => multiParty.ability_soul_ids?.[index] ?? null),
+                recordedAt: settlementTime.toISOString(),
+            })
         }
 
         const scoreRewardsResult = questAccomplished

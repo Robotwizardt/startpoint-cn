@@ -20,7 +20,7 @@
 | `web_user_devices` | 受信任设备绑定、真实 `bound_udid`、设备名称 `device_name` 与最后活跃时间 |
 | `web_bind_codes` | 游戏内邮箱验证码挑战：目标、过期时间、尝试次数、冷却与使用状态 |
 | `web_account_audit` | 门户绑定、解绑、切换、改名等操作审计 |
-| `players_quest_best_parties` | 试炼（`section = 11`）与摇曳的迷宫（`section = 13`）最快通关阵容快照，用于排行榜展示与一键抄作业；排除在 V2 存档导入导出外（`reason: "serverOperation"`），随玩家删档外键级联清理 |
+| `players_quest_best_parties` | 试炼（`section = 11`）、摇曳的迷宫（`section = 13`）、领主（`section = 2`）与降临（单人 `section = 7`、多人 `section = 8`）最快通关阵容快照，按 `mode`（`solo`/`multi`）区分单人多人；用于排行榜展示与一键抄作业；排除在 V2 存档导入导出外（`reason: "serverOperation"`），随玩家删档外键级联清理 |
 
 上述表仅属于门户控制面，不参与 V2 存档导入/导出，也不在账号清理流程中被误删已绑定存档。
 
@@ -44,9 +44,9 @@
 | `POST /accounts/skip-character-stories` | 跳过本人已绑定存档内**已拥有角色**的全部未读角色剧情（`category = 3`），一次性领取首通奖励并同步任务/称号进度（幂等，共斗房中 `409`） |
 | `GET /accounts/:gameAccountId/selector-exchange` | 查询本人已绑定存档内角色自选券余量与全卡池可选角色目录（含称号、星级、属性、限定及是否已拥有标记） |
 | `POST /accounts/redeem-selector-ticket` | 消耗本人已绑定存档内 1 张角色自选券（`999002`/`999010`/`999009`/`990007`）兑换指定卡池角色（单事务原子扣券发奖，共斗房中 `409`） |
-| `GET /leaderboards` | 查询试炼（旋风试炼优先及全部 7 场 `ranking_event`）与摇曳的迷宫（`challenge_dungeon_event` 46 关）榜单目录及上榜/快照计数 |
-| `GET /leaderboards/:section/:questId` | 查询指定关卡排行榜（按耗时升序、分数降序，合并历史 `players_quest_progress` 与新表 `players_quest_best_parties`） |
-| `POST /leaderboards/copy-party` | 一键抄作业：校验目标存档归属、非共斗房与编队槽位范围，跳过未拥有/重复/魂珠不足项置空写入 `players_parties`，并返回缺项明细（审计 `copy_leaderboard_party`） |
+| `GET /leaderboards` | 查询试炼、领主（单人/多人）、降临（单人/多人）与摇曳的迷宫榜单目录及上榜/快照计数；领主与降临只列出存在完整阵容快照的关卡 |
+| `GET /leaderboards/:section/:questId?mode=solo\|multi` | 查询指定关卡排行榜（按耗时升序、分数降序；领主与降临仅展示有完整快照的记录，并按 `mode` 区分单人多人） |
+| `POST /leaderboards/copy-party` | 一键抄作业（请求体带 `mode`）：校验目标存档归属、非共斗房与编队槽位范围，跳过未拥有/重复/魂珠不足项置空写入 `players_parties`，并返回缺项明细（审计 `copy_leaderboard_party`） |
 
 非 GET 请求要求 `X-Portal-Request: 1`，存在 `Origin` 时校验同源。错误统一返回 `{ error, code }`；常见状态码：`400` 验证码过期或无效，`401` 未登录/会话失效，`404` 玩家不存在，`409` 目标已在共斗房间或绑定冲突，`429` 发送冷却/尝试次数超限。
 

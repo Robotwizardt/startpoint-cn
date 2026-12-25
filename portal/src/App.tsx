@@ -13,6 +13,7 @@ import {
     type PortalLeaderboardEntry,
     type PortalLeaderboardGroup,
     type PortalLeaderboardQuestMeta,
+    type LeaderboardQuestMode,
     type PortalOverview,
     type PortalSelectorCharacterOption,
     type PortalSelectorExchangeOptions,
@@ -1634,6 +1635,45 @@ function missingReasonLabel(reason: PortalCopyLeaderboardPartyResult["missing"][
     }
 }
 
+const CHARACTER_AVATAR_BASE = "/portal/avatars"
+const EQUIPMENT_ICON_BASE = "/portal/equipment"
+const ABILITY_SOUL_ICON_BASE = "/portal/ability-souls"
+
+function characterAvatarUrl(id: number): string {
+    return `${CHARACTER_AVATAR_BASE}/${id}.webp`
+}
+
+function equipmentIconUrl(id: number): string {
+    return `${EQUIPMENT_ICON_BASE}/${id}.webp`
+}
+
+function abilitySoulIconUrl(id: number): string {
+    return `${ABILITY_SOUL_ICON_BASE}/${id}.webp`
+}
+
+function SlotThumb({ src, alt, className }: { src: string; alt: string; className: string }) {
+    const [failed, setFailed] = useState(false)
+    useEffect(() => {
+        setFailed(false)
+    }, [src])
+    if (failed) return null
+    return (
+        <img
+            className={className}
+            src={src}
+            alt={alt}
+            loading="lazy"
+            onError={() => setFailed(true)}
+        />
+    )
+}
+
+type LeaderboardSelection = {
+    section: number
+    questId: number
+    mode: LeaderboardQuestMode
+}
+
 function LeaderboardPanel({ accounts, notify, onUnauthorized }: {
     accounts: PortalAccount[]
     notify: Notify
@@ -1644,7 +1684,7 @@ function LeaderboardPanel({ accounts, notify, onUnauthorized }: {
     const [catalogError, setCatalogError] = useState<string | null>(null)
     const [groupKey, setGroupKey] = useState<PortalLeaderboardGroup["key"]>("ranking_event")
     const [subGroupFilter, setSubGroupFilter] = useState<string>("全部")
-    const [selectedQuest, setSelectedQuest] = useState<{ section: number; questId: number } | null>(null)
+    const [selectedQuest, setSelectedQuest] = useState<LeaderboardSelection | null>(null)
     const [detail, setDetail] = useState<PortalLeaderboardDetail | null>(null)
     const [detailLoading, setDetailLoading] = useState(false)
     const [detailError, setDetailError] = useState<string | null>(null)
@@ -1660,7 +1700,9 @@ function LeaderboardPanel({ accounts, notify, onUnauthorized }: {
             setSelectedQuest(current => {
                 if (current !== null) return current
                 const firstQuest = next.groups[0]?.quests[0] ?? null
-                return firstQuest ? { section: firstQuest.section, questId: firstQuest.questId } : null
+                return firstQuest
+                    ? { section: firstQuest.section, questId: firstQuest.questId, mode: firstQuest.mode }
+                    : null
             })
         } catch (err) {
             if (err instanceof ApiError && err.status === 401) {
@@ -1682,13 +1724,13 @@ function LeaderboardPanel({ accounts, notify, onUnauthorized }: {
     }, [catalog, groupKey])
 
     const subGroups = useMemo(() => {
-        if (!activeGroup || activeGroup.key !== "challenge_dungeon") return []
+        if (!activeGroup || activeGroup.key === "ranking_event") return []
         return ["全部", ...Array.from(new Set(activeGroup.quests.map(q => q.subGroup)))]
     }, [activeGroup])
 
     const visibleQuests = useMemo(() => {
         if (!activeGroup) return []
-        if (activeGroup.key !== "challenge_dungeon" || subGroupFilter === "全部") {
+        if (activeGroup.key === "ranking_event" || subGroupFilter === "全部") {
             return activeGroup.quests
         }
         return activeGroup.quests.filter(q => q.subGroup === subGroupFilter)
@@ -1699,14 +1741,16 @@ function LeaderboardPanel({ accounts, notify, onUnauthorized }: {
         setSubGroupFilter("全部")
         const nextGroup = catalog?.groups.find(g => g.key === nextKey)
         const first = nextGroup?.quests[0] ?? null
-        setSelectedQuest(first ? { section: first.section, questId: first.questId } : null)
+        setSelectedQuest(first
+            ? { section: first.section, questId: first.questId, mode: first.mode }
+            : null)
     }
 
-    const loadDetail = useCallback(async (section: number, questId: number) => {
+    const loadDetail = useCallback(async (section: number, questId: number, mode: LeaderboardQuestMode) => {
         setDetailLoading(true)
         setDetailError(null)
         try {
-            const next = await portalApi.getLeaderboardDetail(section, questId, 50)
+            const next = await portalApi.getLeaderboardDetail(section, questId, mode, 50)
             setDetail(next)
         } catch (err) {
             if (err instanceof ApiError && err.status === 401) {
@@ -1725,7 +1769,7 @@ function LeaderboardPanel({ accounts, notify, onUnauthorized }: {
             setDetail(null)
             return
         }
-        void loadDetail(selectedQuest.section, selectedQuest.questId)
+        void loadDetail(selectedQuest.section, selectedQuest.questId, selectedQuest.mode)
     }, [selectedQuest, loadDetail])
 
     const handleCopyText = async (questName: string, entry: PortalLeaderboardEntry) => {
@@ -1734,6 +1778,9 @@ function LeaderboardPanel({ accounts, notify, onUnauthorized }: {
     }
 
     const hasLegacyOnlyEntries = detail ? detail.entries.some(entry => !entry.hasPartySnapshot) : false
+    const modeSplitGroup = detail
+        ? detail.quest.group === "boss_battle" || detail.quest.group === "advent_event"
+        : false
 
     if (catalogLoading && !catalog) {
         return <div className="empty">正在加载排行榜目录…</div>
@@ -1775,7 +1822,7 @@ function LeaderboardPanel({ accounts, notify, onUnauthorized }: {
                             className="btn btn-sm"
                             onClick={() => {
                                 void loadCatalog(false)
-                                void loadDetail(selectedQuest.section, selectedQuest.questId)
+                                void loadDetail(selectedQuest.section, selectedQuest.questId, selectedQuest.mode)
                             }}
                             disabled={detailLoading}
                         >
@@ -1785,7 +1832,7 @@ function LeaderboardPanel({ accounts, notify, onUnauthorized }: {
                 </div>
 
                 {subGroups.length > 0 && (
-                    <div className="filter-group" aria-label="迷宫分区筛选">
+                    <div className="filter-group" aria-label="榜单分组筛选">
                         {subGroups.map(name => (
                             <button
                                 key={name}
@@ -1796,8 +1843,8 @@ function LeaderboardPanel({ accounts, notify, onUnauthorized }: {
                                     const filtered = name === "全部"
                                         ? activeGroup?.quests ?? []
                                         : (activeGroup?.quests ?? []).filter(q => q.subGroup === name)
-                                    if (filtered.length > 0 && !filtered.some(q => q.section === selectedQuest?.section && q.questId === selectedQuest?.questId)) {
-                                        setSelectedQuest({ section: filtered[0].section, questId: filtered[0].questId })
+                                    if (filtered.length > 0 && !filtered.some(q => q.section === selectedQuest?.section && q.questId === selectedQuest?.questId && q.mode === selectedQuest?.mode)) {
+                                        setSelectedQuest({ section: filtered[0].section, questId: filtered[0].questId, mode: filtered[0].mode })
                                     }
                                 }}
                             >
@@ -1810,15 +1857,17 @@ function LeaderboardPanel({ accounts, notify, onUnauthorized }: {
                 {groupKey === "ranking_event" ? (
                     <div className="lb-quest-pills" role="listbox" aria-label="试炼关卡">
                         {visibleQuests.map(quest => {
-                            const active = selectedQuest?.section === quest.section && selectedQuest?.questId === quest.questId
+                            const active = selectedQuest?.section === quest.section
+                                && selectedQuest?.questId === quest.questId
+                                && selectedQuest?.mode === quest.mode
                             return (
                                 <button
-                                    key={`${quest.section}:${quest.questId}`}
+                                    key={`${quest.section}:${quest.questId}:${quest.mode}`}
                                     type="button"
                                     role="option"
                                     aria-selected={active}
                                     className={`ticket-pill${active ? " active" : ""}`}
-                                    onClick={() => setSelectedQuest({ section: quest.section, questId: quest.questId })}
+                                    onClick={() => setSelectedQuest({ section: quest.section, questId: quest.questId, mode: quest.mode })}
                                 >
                                     <span>{quest.name}</span>
                                     <span className="ticket-pill-count">{quest.entryCount}</span>
@@ -1826,21 +1875,36 @@ function LeaderboardPanel({ accounts, notify, onUnauthorized }: {
                             )
                         })}
                     </div>
+                ) : visibleQuests.length === 0 ? (
+                    <p className="lb-notice">
+                        该分类暂无已保存完整阵容快照的通关记录。
+                    </p>
                 ) : (
                     <label className="field">
-                        <span>选择迷宫关卡</span>
+                        <span>
+                            {groupKey === "challenge_dungeon"
+                                ? "选择迷宫关卡"
+                                : groupKey === "boss_battle"
+                                    ? "选择领主关卡"
+                                    : "选择降临关卡"}
+                        </span>
                         <select
                             className="lb-select"
-                            value={selectedQuest ? `${selectedQuest.section}:${selectedQuest.questId}` : ""}
+                            value={selectedQuest ? `${selectedQuest.section}:${selectedQuest.questId}:${selectedQuest.mode}` : ""}
                             onChange={event => {
-                                const [sec, qid] = event.target.value.split(":").map(Number)
-                                if (Number.isSafeInteger(sec) && Number.isSafeInteger(qid)) {
-                                    setSelectedQuest({ section: sec, questId: qid })
+                                const [sec, qid, mode] = event.target.value.split(":")
+                                const sectionNum = Number(sec)
+                                const questIdNum = Number(qid)
+                                if (Number.isSafeInteger(sectionNum) && Number.isSafeInteger(questIdNum) && (mode === "solo" || mode === "multi")) {
+                                    setSelectedQuest({ section: sectionNum, questId: questIdNum, mode })
                                 }
                             }}
                         >
                             {visibleQuests.map(quest => (
-                                <option key={`${quest.section}:${quest.questId}`} value={`${quest.section}:${quest.questId}`}>
+                                <option
+                                    key={`${quest.section}:${quest.questId}:${quest.mode}`}
+                                    value={`${quest.section}:${quest.questId}:${quest.mode}`}
+                                >
                                     [{quest.subGroup}] {quest.name}（{quest.entryCount} 人 / {quest.snapshotCount} 套可抄）
                                 </option>
                             ))}
@@ -1861,10 +1925,17 @@ function LeaderboardPanel({ accounts, notify, onUnauthorized }: {
                         <div>
                             <h2 className="lb-quest-title">{detail.quest.name}</h2>
                             <span className="lb-quest-sub">
+                                {modeSplitGroup ? `${detail.quest.subGroup} · ` : ""}
                                 共 {detail.quest.entryCount} 名玩家上榜 · {detail.quest.snapshotCount} 套可抄阵容
                             </span>
                         </div>
                     </div>
+
+                    {modeSplitGroup && (
+                        <p className="lb-notice">
+                            领主与降临排行榜仅展示已保存完整阵容快照的通关记录，历史无快照记录不展示。
+                        </p>
+                    )}
 
                     {hasLegacyOnlyEntries && (
                         <p className="lb-notice">
@@ -1916,6 +1987,11 @@ function LeaderboardPanel({ accounts, notify, onUnauthorized }: {
                                                                 <span className="lb-slot-tag">{index + 1}主</span>
                                                                 {main ? (
                                                                     <>
+                                                                        <SlotThumb
+                                                                            src={characterAvatarUrl(main.id)}
+                                                                            alt=""
+                                                                            className="lb-slot-img lb-char-img"
+                                                                        />
                                                                         <span className={`elem-tag elem-${mainElem?.tone ?? "dark"}`}>
                                                                             {mainElem?.label ?? "?"}
                                                                         </span>
@@ -1929,6 +2005,11 @@ function LeaderboardPanel({ accounts, notify, onUnauthorized }: {
                                                                 <span className="lb-slot-tag">副</span>
                                                                 {unison ? (
                                                                     <>
+                                                                        <SlotThumb
+                                                                            src={characterAvatarUrl(unison.id)}
+                                                                            alt=""
+                                                                            className="lb-slot-img lb-char-img"
+                                                                        />
                                                                         <span className={`elem-tag elem-${unisonElem?.tone ?? "dark"}`}>
                                                                             {unisonElem?.label ?? "?"}
                                                                         </span>
@@ -1940,15 +2021,33 @@ function LeaderboardPanel({ accounts, notify, onUnauthorized }: {
                                                             </div>
                                                             <div className="lb-slot-row">
                                                                 <span className="lb-slot-tag">装</span>
-                                                                <span className={equip ? "lb-unit-name" : "lb-empty-slot"}>
-                                                                    {equip ? equip.name : "空"}
-                                                                </span>
+                                                                {equip ? (
+                                                                    <>
+                                                                        <SlotThumb
+                                                                            src={equipmentIconUrl(equip.id)}
+                                                                            alt=""
+                                                                            className="lb-slot-img lb-item-img"
+                                                                        />
+                                                                        <span className="lb-unit-name">{equip.name}</span>
+                                                                    </>
+                                                                ) : (
+                                                                    <span className="lb-empty-slot">空</span>
+                                                                )}
                                                             </div>
                                                             <div className="lb-slot-row">
                                                                 <span className="lb-slot-tag">珠</span>
-                                                                <span className={soul ? "lb-unit-name" : "lb-empty-slot"}>
-                                                                    {soul ? soul.name : "空"}
-                                                                </span>
+                                                                {soul ? (
+                                                                    <>
+                                                                        <SlotThumb
+                                                                            src={abilitySoulIconUrl(soul.id)}
+                                                                            alt=""
+                                                                            className="lb-slot-img lb-item-img"
+                                                                        />
+                                                                        <span className="lb-unit-name">{soul.name}</span>
+                                                                    </>
+                                                                ) : (
+                                                                    <span className="lb-empty-slot">空</span>
+                                                                )}
                                                             </div>
                                                         </div>
                                                     )
@@ -2066,6 +2165,7 @@ function CopyPartyModal({ quest, entry, accounts, notify, onClose, onUnauthorize
                 gameAccountId: selectedAccount.gameAccountId,
                 section: quest.section,
                 questId: quest.questId,
+                mode: quest.mode,
                 sourcePlayerId: entry.playerId,
                 partyCategory,
                 groupId,
@@ -2101,6 +2201,7 @@ function CopyPartyModal({ quest, entry, accounts, notify, onClose, onUnauthorize
                 <div className="modal-head">
                     <h2 id="copy-party-title" className="modal-title">
                         一键抄作业 · {quest.name}
+                        {quest.group === "boss_battle" || quest.group === "advent_event" ? `（${quest.subGroup}）` : ""}
                     </h2>
                     <button
                         type="button"

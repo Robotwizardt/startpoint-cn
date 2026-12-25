@@ -288,6 +288,7 @@ export function executeSingleSettlementWrites(
             playerId,
             section: questCategory,
             questId,
+            mode: "solo",
             elapsedTimeMs: clearTime,
             score: body.score,
             clearRank,

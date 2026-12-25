@@ -1237,9 +1237,12 @@ test("portal leaderboards rank trials and mazes, record best snapshots, exclude 
         slot: 1,
     }, null)).statusCode, 401)
 
-    // Scope guard: ranking_event + challenge_dungeon only
+    // Scope guard: trials, mazes, boss battle and advent boards
     assert.equal(isLeaderboardQuest(11, 3001), true)
     assert.equal(isLeaderboardQuest(13, 1004), true)
+    assert.equal(isLeaderboardQuest(2, 1001001), true)
+    assert.equal(isLeaderboardQuest(7, 1002), true)
+    assert.equal(isLeaderboardQuest(8, 1002), true)
     assert.equal(isLeaderboardQuest(1, 1001), false)
     assert.equal(isLeaderboardQuest(20, 1001), false)
 
@@ -1330,6 +1333,64 @@ test("portal leaderboards rank trials and mazes, record best snapshots, exclude 
     }), true)
     assert.equal(getPlayerQuestBestPartySync(fastAcc.player.id, 11, 3001).score, 8000)
 
+    // Boss / advent boards keep solo and multi snapshots separate
+    recordPlayerQuestBestPartySync({
+        playerId: fastAcc.player.id,
+        section: 2,
+        questId: 1001001,
+        mode: "solo",
+        elapsedTimeMs: 20000,
+        score: 5000,
+        clearRank: 6,
+        characterIds: [c1, null, null],
+        unisonCharacterIds: [u1, null, null],
+        equipmentIds: [eq1, null, null],
+        abilitySoulIds: [soul1, null, null],
+        recordedAt: "2026-12-24T08:13:00.000Z",
+    })
+    recordPlayerQuestBestPartySync({
+        playerId: fastAcc.player.id,
+        section: 2,
+        questId: 1001001,
+        mode: "multi",
+        elapsedTimeMs: 30000,
+        score: 6000,
+        clearRank: 6,
+        characterIds: [c2, null, null],
+        unisonCharacterIds: [null, null, null],
+        equipmentIds: [eq2, null, null],
+        abilitySoulIds: [null, null, null],
+        recordedAt: "2026-12-24T08:14:00.000Z",
+    })
+    recordPlayerQuestBestPartySync({
+        playerId: fastAcc.player.id,
+        section: 7,
+        questId: 1002,
+        mode: "solo",
+        elapsedTimeMs: 21000,
+        score: 5100,
+        clearRank: 5,
+        characterIds: [c1, null, null],
+        unisonCharacterIds: [null, null, null],
+        equipmentIds: [null, null, null],
+        abilitySoulIds: [null, null, null],
+        recordedAt: "2026-12-24T08:15:00.000Z",
+    })
+    recordPlayerQuestBestPartySync({
+        playerId: fastAcc.player.id,
+        section: 7,
+        questId: 1002,
+        mode: "multi",
+        elapsedTimeMs: 22000,
+        score: 5200,
+        clearRank: 5,
+        characterIds: [c2, null, null],
+        unisonCharacterIds: [null, null, null],
+        equipmentIds: [null, null, null],
+        abilitySoulIds: [null, null, null],
+        recordedAt: "2026-12-24T08:16:00.000Z",
+    })
+
     // Pre-feature faster progress + slower snapshot preserves both times cleanly
     upsertPlayerQuestProgressSync(fastAcc.player.id, 13, {
         questId: 1004,
@@ -1362,6 +1423,22 @@ test("portal leaderboards rank trials and mazes, record best snapshots, exclude 
         clearRank: 4,
         leaderCharacterId: c1,
     })
+    upsertPlayerQuestProgressSync(legacyAcc.player.id, 2, {
+        questId: 1001001,
+        finished: true,
+        bestElapsedTimeMs: 10000,
+        highScore: 9000,
+        clearRank: 6,
+        leaderCharacterId: c1,
+    })
+    upsertPlayerQuestProgressSync(legacyAcc.player.id, 7, {
+        questId: 1002,
+        finished: true,
+        bestElapsedTimeMs: 10000,
+        highScore: 9000,
+        clearRank: 6,
+        leaderCharacterId: c1,
+    })
 
     // Excluded from V2 player-save export so imported saves cannot spoof leaderboard
     assert.ok(discoverPlayerOwnedTablesSync(getDb()).includes("players_quest_best_parties"))
@@ -1384,6 +1461,19 @@ test("portal leaderboards rank trials and mazes, record best snapshots, exclude 
     assert.equal(mazeGroup.quests.length, 46)
     const mazeNames = mazeGroup.quests.map(q => q.name)
     assert.equal(new Set(mazeNames).size, mazeNames.length, "maze display names must be unique")
+    assert.deepEqual(catalog.groups.map(g => g.key), ["ranking_event", "boss_battle", "advent_event", "challenge_dungeon"])
+    const bossGroup = catalog.groups.find(g => g.key === "boss_battle")
+    const adventGroup = catalog.groups.find(g => g.key === "advent_event")
+    const bossSoloMeta = bossGroup.quests.find(q => q.questId === 1001001 && q.mode === "solo")
+    const bossMultiMeta = bossGroup.quests.find(q => q.questId === 1001001 && q.mode === "multi")
+    assert.ok(bossSoloMeta)
+    assert.ok(bossMultiMeta)
+    assert.equal(bossSoloMeta.subGroup, "单人")
+    assert.equal(bossMultiMeta.subGroup, "多人")
+    assert.equal(bossSoloMeta.entryCount, 1)
+    assert.equal(bossSoloMeta.snapshotCount, 1)
+    assert.ok(adventGroup.quests.some(q => q.questId === 1002 && q.mode === "solo" && q.subGroup === "单人"))
+    assert.ok(adventGroup.quests.some(q => q.questId === 1002 && q.mode === "multi" && q.subGroup === "多人"))
 
     // Detail ordering & legacy fallback
     const trialDetail = responseJson(await portalRequest("GET", "/api/portal/leaderboards/11/3001", undefined, copier.cookie))
@@ -1399,6 +1489,31 @@ test("portal leaderboards rank trials and mazes, record best snapshots, exclude 
     assert.equal(mazeDetail.entries[0].elapsedTimeMs, 15000)
     assert.equal(mazeDetail.entries[0].snapshotElapsedTimeMs, 22000)
     assert.equal(mazeDetail.entries[0].hasPartySnapshot, true)
+
+    // Boss / advent detail: snapshot-only, solo and multi separated
+    const bossSoloDetail = responseJson(await portalRequest("GET", "/api/portal/leaderboards/2/1001001?mode=solo", undefined, copier.cookie))
+    assert.equal(bossSoloDetail.quest.mode, "solo")
+    assert.equal(bossSoloDetail.quest.subGroup, "单人")
+    assert.equal(bossSoloDetail.entries.length, 1)
+    assert.equal(bossSoloDetail.entries[0].playerId, fastAcc.player.id)
+    assert.equal(bossSoloDetail.entries[0].elapsedTimeMs, 20000)
+    assert.equal(bossSoloDetail.entries[0].party.characters[0].id, c1)
+    const bossMultiDetail = responseJson(await portalRequest("GET", "/api/portal/leaderboards/2/1001001?mode=multi", undefined, copier.cookie))
+    assert.equal(bossMultiDetail.quest.mode, "multi")
+    assert.equal(bossMultiDetail.quest.subGroup, "多人")
+    assert.equal(bossMultiDetail.entries.length, 1)
+    assert.equal(bossMultiDetail.entries[0].elapsedTimeMs, 30000)
+    assert.equal(bossMultiDetail.entries[0].party.characters[0].id, c2)
+    assert.equal(bossSoloDetail.entries[0].party.characters[0].id, c1)
+    const adventSoloDetail = responseJson(await portalRequest("GET", "/api/portal/leaderboards/7/1002?mode=solo", undefined, copier.cookie))
+    assert.equal(adventSoloDetail.quest.mode, "solo")
+    assert.equal(adventSoloDetail.entries.length, 1)
+    assert.equal(adventSoloDetail.entries[0].elapsedTimeMs, 21000)
+    const adventMultiDetail = responseJson(await portalRequest("GET", "/api/portal/leaderboards/7/1002?mode=multi", undefined, copier.cookie))
+    assert.equal(adventMultiDetail.quest.mode, "multi")
+    assert.equal(adventMultiDetail.quest.section, 8)
+    assert.equal(adventMultiDetail.entries.length, 1)
+    assert.equal(adventMultiDetail.entries[0].elapsedTimeMs, 22000)
 
     // Validation & access guardrails on copy-party
     assert.equal((await portalRequest("POST", "/api/portal/leaderboards/copy-party", {
@@ -1555,13 +1670,41 @@ test("portal leaderboards rank trials and mazes, record best snapshots, exclude 
     assert.deepEqual(savedFull.equipmentIds, [eq1, eq2, null])
     assert.deepEqual(savedFull.abilitySoulIds, [soul1, soul1, null])
 
-    // Audit records exist for both copies
+    // Copying boss snapshots honors the selected solo / multi mode
+    const bossSoloCopyResp = await portalRequest("POST", "/api/portal/leaderboards/copy-party", {
+        gameAccountId: copyAcc.account.id,
+        section: 2,
+        questId: 1001001,
+        mode: "solo",
+        sourcePlayerId: fastAcc.player.id,
+        partyCategory: PartyCategory.NORMAL,
+        groupId: 3,
+        slot: 1,
+    }, copier.cookie)
+    assert.equal(bossSoloCopyResp.statusCode, 200, bossSoloCopyResp.payload)
+    assert.deepEqual(getPlayerPartyGroupListSync(copyAcc.player.id, PartyCategory.NORMAL)["3"].list["1"].characterIds, [c1, null, null])
+    const bossMultiCopyResp = await portalRequest("POST", "/api/portal/leaderboards/copy-party", {
+        gameAccountId: copyAcc.account.id,
+        section: 2,
+        questId: 1001001,
+        mode: "multi",
+        sourcePlayerId: fastAcc.player.id,
+        partyCategory: PartyCategory.NORMAL,
+        groupId: 3,
+        slot: 2,
+    }, copier.cookie)
+    assert.equal(bossMultiCopyResp.statusCode, 200, bossMultiCopyResp.payload)
+    assert.deepEqual(getPlayerPartyGroupListSync(copyAcc.player.id, PartyCategory.NORMAL)["3"].list["2"].characterIds, [c2, null, null])
+
+    // Audit records exist for all copies
     const copyAudits = getDb().prepare(
         "SELECT detail FROM web_account_audit WHERE web_user_id = ? AND action = 'copy_leaderboard_party' ORDER BY id ASC",
     ).all(copier.user.id)
-    assert.equal(copyAudits.length, 2)
+    assert.equal(copyAudits.length, 4)
     assert.ok(copyAudits[0].detail.includes("missing=4"))
     assert.ok(copyAudits[1].detail.includes("missing=0"))
+    assert.ok(copyAudits[2].detail.includes("mode=solo"))
+    assert.ok(copyAudits[3].detail.includes("mode=multi"))
 
     // Deleting source player cascades best-party snapshot rows
     getDb().prepare("DELETE FROM players WHERE id = ?").run(fastAcc.player.id)

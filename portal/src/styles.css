@@ -1402,6 +1402,26 @@ button:disabled {
   font-size: 12px;
 }
 
+.lb-slot-img {
+  flex: 0 0 auto;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.lb-char-img {
+  width: 28px;
+  height: 28px;
+  object-fit: cover;
+}
+
+.lb-item-img {
+  width: 22px;
+  height: 22px;
+  padding: 1px;
+  object-fit: contain;
+}
+
 .lb-slot-main {
   font-size: 13px;
   font-weight: 700;

@@ -3,10 +3,13 @@ import { getContentSnapshot, type ReadonlyContentRepository } from "../../conten
 import { getRankingEventEntries } from "../../lib/ranking-reward"
 import { QuestCategory } from "../../lib/types"
 
+export type QuestLeaderboardMode = "solo" | "multi"
+
 export interface QuestBestPartySnapshotRow {
     readonly player_id: number
     readonly section: number
     readonly quest_id: number
+    readonly mode: QuestLeaderboardMode
     readonly elapsed_time_ms: number
     readonly score: number
     readonly clear_rank: number | null
@@ -58,6 +61,7 @@ export interface QuestBestPartyWriteInput {
     readonly playerId: number
     readonly section: number
     readonly questId: number
+    readonly mode?: QuestLeaderboardMode
     readonly elapsedTimeMs: number
     readonly score: number
     readonly clearRank: number | null
@@ -75,6 +79,39 @@ export interface QuestLeaderboardCounts {
 
 const MAX_LEADERBOARD_LIMIT = 100
 const rankingQuestIdSet = new Set(getRankingEventEntries().map(entry => entry.questId))
+const BOSS_BATTLE_SECTION = QuestCategory.BOSS_BATTLE
+const ADVENT_SINGLE_SECTION = QuestCategory.ADVENT_EVENT_SINGLE
+const ADVENT_MULTI_SECTION = QuestCategory.ADVENT_EVENT_MULTI
+const RANKING_SECTION = QuestCategory.RANKING_EVENT_SINGLE
+const CHALLENGE_SECTION = QuestCategory.CHALLENGE_DUNGEON_EVENT
+
+export function questLeaderboardCountKey(
+    section: number,
+    questId: number,
+    mode: QuestLeaderboardMode = "solo",
+): string {
+    return `${section}:${questId}:${mode}`
+}
+
+export function normalizeQuestLeaderboardMode(value: unknown): QuestLeaderboardMode {
+    return value === "multi" ? "multi" : "solo"
+}
+
+export function normalizeQuestLeaderboardSection(
+    section: number,
+    mode: QuestLeaderboardMode,
+): number {
+    if (mode === "multi" && (section === ADVENT_SINGLE_SECTION || section === ADVENT_MULTI_SECTION)) {
+        return ADVENT_MULTI_SECTION
+    }
+    return section
+}
+
+function isSnapshotOnlySection(section: number): boolean {
+    return section === BOSS_BATTLE_SECTION
+        || section === ADVENT_SINGLE_SECTION
+        || section === ADVENT_MULTI_SECTION
+}
 
 function normalizePositiveId(value: number | null | undefined): number | null {
     return typeof value === "number" && Number.isSafeInteger(value) && value > 0
@@ -90,11 +127,19 @@ export function isLeaderboardQuest(
     if (!Number.isSafeInteger(section) || !Number.isSafeInteger(questId) || questId <= 0) {
         return false
     }
-    if (section === QuestCategory.RANKING_EVENT_SINGLE) {
+    if (section === RANKING_SECTION) {
         return rankingQuestIdSet.has(questId)
     }
-    if (section === QuestCategory.CHALLENGE_DUNGEON_EVENT) {
+    if (section === CHALLENGE_SECTION) {
         const table = repository.table<Record<string, unknown>>("challenge_dungeon_event_quest.json")
+        return Object.prototype.hasOwnProperty.call(table, String(questId))
+    }
+    if (section === BOSS_BATTLE_SECTION) {
+        const table = repository.table<Record<string, unknown>>("boss_battle_quest.json")
+        return Object.prototype.hasOwnProperty.call(table, String(questId))
+    }
+    if (section === ADVENT_SINGLE_SECTION || section === ADVENT_MULTI_SECTION) {
+        const table = repository.table<Record<string, unknown>>("advent_event_quest.json")
         return Object.prototype.hasOwnProperty.call(table, String(questId))
     }
     return false
@@ -107,6 +152,8 @@ export function isLeaderboardQuest(
 export function recordPlayerQuestBestPartySync(input: QuestBestPartyWriteInput): boolean {
     if (!Number.isSafeInteger(input.playerId) || input.playerId <= 0) return false
     if (!Number.isSafeInteger(input.elapsedTimeMs) || input.elapsedTimeMs <= 0) return false
+    const mode = normalizeQuestLeaderboardMode(input.mode)
+    const section = normalizeQuestLeaderboardSection(input.section, mode)
     const score = Number.isFinite(input.score) && input.score >= 0 ? Math.floor(input.score) : 0
     const clearRank = typeof input.clearRank === "number" && Number.isSafeInteger(input.clearRank)
         ? input.clearRank
@@ -114,21 +161,21 @@ export function recordPlayerQuestBestPartySync(input: QuestBestPartyWriteInput):
 
     const result = getDb().prepare(`
         INSERT INTO players_quest_best_parties (
-            player_id, section, quest_id, elapsed_time_ms, score, clear_rank,
+            player_id, section, quest_id, mode, elapsed_time_ms, score, clear_rank,
             character_id_1, character_id_2, character_id_3,
             unison_character_id_1, unison_character_id_2, unison_character_id_3,
             equipment_id_1, equipment_id_2, equipment_id_3,
             ability_soul_id_1, ability_soul_id_2, ability_soul_id_3,
             recorded_at
         ) VALUES (
-            ?, ?, ?, ?, ?, ?,
+            ?, ?, ?, ?, ?, ?, ?,
             ?, ?, ?,
             ?, ?, ?,
             ?, ?, ?,
             ?, ?, ?,
             ?
         )
-        ON CONFLICT(player_id, section, quest_id) DO UPDATE SET
+        ON CONFLICT(player_id, section, quest_id, mode) DO UPDATE SET
             elapsed_time_ms = excluded.elapsed_time_ms,
             score = excluded.score,
             clear_rank = excluded.clear_rank,
@@ -152,8 +199,9 @@ export function recordPlayerQuestBestPartySync(input: QuestBestPartyWriteInput):
            )
     `).run(
         input.playerId,
-        input.section,
+        section,
         input.questId,
+        mode,
         input.elapsedTimeMs,
         score,
         clearRank,
@@ -178,18 +226,21 @@ export function getPlayerQuestBestPartySync(
     playerId: number,
     section: number,
     questId: number,
+    mode: QuestLeaderboardMode = "solo",
 ): QuestBestPartySnapshotRow | null {
+    const normalizedMode = normalizeQuestLeaderboardMode(mode)
+    const normalizedSection = normalizeQuestLeaderboardSection(section, normalizedMode)
     const row = getDb().prepare(`
         SELECT
-            player_id, section, quest_id, elapsed_time_ms, score, clear_rank,
+            player_id, section, quest_id, mode, elapsed_time_ms, score, clear_rank,
             character_id_1, character_id_2, character_id_3,
             unison_character_id_1, unison_character_id_2, unison_character_id_3,
             equipment_id_1, equipment_id_2, equipment_id_3,
             ability_soul_id_1, ability_soul_id_2, ability_soul_id_3,
             recorded_at
         FROM players_quest_best_parties
-        WHERE player_id = ? AND section = ? AND quest_id = ?
-    `).get(playerId, section, questId) as QuestBestPartySnapshotRow | undefined
+        WHERE player_id = ? AND section = ? AND quest_id = ? AND mode = ?
+    `).get(playerId, normalizedSection, questId, normalizedMode) as QuestBestPartySnapshotRow | undefined
     return row ?? null
 }
 
@@ -201,9 +252,48 @@ export function listQuestLeaderboardRowsSync(
     section: number,
     questId: number,
     limit = 50,
+    mode: QuestLeaderboardMode = "solo",
 ): QuestLeaderboardJoinedRow[] {
     const clampedLimit = Math.max(1, Math.min(MAX_LEADERBOARD_LIMIT, Math.floor(limit)))
-    return getDb().prepare(`
+    const normalizedMode = normalizeQuestLeaderboardMode(mode)
+    const normalizedSection = normalizeQuestLeaderboardSection(section, normalizedMode)
+    const db = getDb()
+
+    if (isSnapshotOnlySection(normalizedSection)) {
+        return db.prepare(`
+            SELECT
+                pl.id AS player_id,
+                pl.name AS player_name,
+                pl.rank_point AS rank_point,
+                pl.leader_character_id AS player_leader_character_id,
+                NULL AS progress_elapsed_time_ms,
+                NULL AS progress_high_score,
+                NULL AS progress_clear_rank,
+                NULL AS progress_leader_character_id,
+                bp.elapsed_time_ms AS snapshot_elapsed_time_ms,
+                bp.score AS snapshot_score,
+                bp.clear_rank AS snapshot_clear_rank,
+                bp.character_id_1, bp.character_id_2, bp.character_id_3,
+                bp.unison_character_id_1, bp.unison_character_id_2, bp.unison_character_id_3,
+                bp.equipment_id_1, bp.equipment_id_2, bp.equipment_id_3,
+                bp.ability_soul_id_1, bp.ability_soul_id_2, bp.ability_soul_id_3,
+                bp.recorded_at,
+                bp.elapsed_time_ms AS effective_elapsed_time_ms,
+                bp.score AS effective_score
+            FROM players_quest_best_parties bp
+            JOIN players pl ON pl.id = bp.player_id
+            WHERE bp.section = ? AND bp.quest_id = ? AND bp.mode = ?
+              AND bp.elapsed_time_ms > 0
+            ORDER BY bp.elapsed_time_ms ASC, bp.score DESC, pl.id ASC
+            LIMIT ?
+        `).all(
+            normalizedSection, questId, normalizedMode,
+            clampedLimit,
+        ) as QuestLeaderboardJoinedRow[]
+    }
+
+    if (normalizedMode !== "solo") return []
+    return db.prepare(`
         WITH participants AS (
             SELECT player_id
             FROM players_quest_progress
@@ -213,7 +303,7 @@ export function listQuestLeaderboardRowsSync(
             UNION
             SELECT player_id
             FROM players_quest_best_parties
-            WHERE section = ? AND quest_id = ?
+            WHERE section = ? AND quest_id = ? AND mode = 'solo'
               AND elapsed_time_ms > 0
         )
         SELECT
@@ -252,14 +342,14 @@ export function listQuestLeaderboardRowsSync(
         LEFT JOIN players_quest_progress qp
             ON qp.player_id = part.player_id AND qp.section = ? AND qp.quest_id = ?
         LEFT JOIN players_quest_best_parties bp
-            ON bp.player_id = part.player_id AND bp.section = ? AND bp.quest_id = ?
+            ON bp.player_id = part.player_id AND bp.section = ? AND bp.quest_id = ? AND bp.mode = 'solo'
         ORDER BY effective_elapsed_time_ms ASC, effective_score DESC, pl.id ASC
         LIMIT ?
     `).all(
-        section, questId,
-        section, questId,
-        section, questId,
-        section, questId,
+        normalizedSection, questId,
+        normalizedSection, questId,
+        normalizedSection, questId,
+        normalizedSection, questId,
         clampedLimit,
     ) as QuestLeaderboardJoinedRow[]
 }
@@ -277,40 +367,45 @@ export function getQuestLeaderboardCountsSync(): Map<string, QuestLeaderboardCou
             UNION
             SELECT section, quest_id, player_id
             FROM players_quest_best_parties
-            WHERE section IN (?, ?)
+            WHERE section IN (?, ?) AND mode = 'solo'
               AND elapsed_time_ms > 0
         )
         GROUP BY section, quest_id
     `).all(
-        QuestCategory.RANKING_EVENT_SINGLE,
-        QuestCategory.CHALLENGE_DUNGEON_EVENT,
-        QuestCategory.RANKING_EVENT_SINGLE,
-        QuestCategory.CHALLENGE_DUNGEON_EVENT,
+        RANKING_SECTION,
+        CHALLENGE_SECTION,
+        RANKING_SECTION,
+        CHALLENGE_SECTION,
     ) as Array<{ section: number; quest_id: number; total: number }>
 
     const snapshotRows = db.prepare(`
-        SELECT section, quest_id, COUNT(*) AS snapshot_count
+        SELECT section, quest_id, mode, COUNT(*) AS snapshot_count
         FROM players_quest_best_parties
-        WHERE section IN (?, ?) AND elapsed_time_ms > 0
-        GROUP BY section, quest_id
+        WHERE section IN (?, ?, ?, ?, ?) AND elapsed_time_ms > 0
+        GROUP BY section, quest_id, mode
     `).all(
-        QuestCategory.RANKING_EVENT_SINGLE,
-        QuestCategory.CHALLENGE_DUNGEON_EVENT,
-    ) as Array<{ section: number; quest_id: number; snapshot_count: number }>
+        BOSS_BATTLE_SECTION,
+        ADVENT_SINGLE_SECTION,
+        ADVENT_MULTI_SECTION,
+        RANKING_SECTION,
+        CHALLENGE_SECTION,
+    ) as Array<{ section: number; quest_id: number; mode: string; snapshot_count: number }>
 
     const map = new Map<string, QuestLeaderboardCounts>()
     for (const row of totalRows) {
-        map.set(`${row.section}:${row.quest_id}`, {
+        map.set(questLeaderboardCountKey(row.section, row.quest_id, "solo"), {
             total: Number(row.total) || 0,
             withSnapshot: 0,
         })
     }
     for (const row of snapshotRows) {
-        const key = `${row.section}:${row.quest_id}`
+        const mode = normalizeQuestLeaderboardMode(row.mode)
+        const key = questLeaderboardCountKey(row.section, row.quest_id, mode)
         const current = map.get(key)
+        const snapshotCount = Number(row.snapshot_count) || 0
         map.set(key, {
-            total: current?.total ?? 0,
-            withSnapshot: Number(row.snapshot_count) || 0,
+            total: current?.total ?? snapshotCount,
+            withSnapshot: snapshotCount,
         })
     }
     return map
