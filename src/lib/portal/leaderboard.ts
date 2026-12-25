@@ -618,53 +618,55 @@ export function copyPortalLeaderboardParty(input: {
 
         const missing: PortalCopyPartyMissingItem[] = []
         const usedCharacters = new Set<number>()
-        const resolveCharacterArray = (
-            ids: readonly (number | null)[],
-            kind: "character" | "unison",
-        ): (number | null)[] => ids.map((id, index) => {
-            if (id === null || !Number.isSafeInteger(id) || id <= 0) return null
-            const name = characterTextFacts.getNameTitle(id).name
-            if (usedCharacters.has(id)) {
-                missing.push({ kind, slot: index + 1, id, name, reason: "duplicate" })
-                return null
-            }
-            if (!playerOwnsCharacterSync(playerId, id)) {
-                missing.push({ kind, slot: index + 1, id, name, reason: "not_owned" })
-                return null
-            }
-            usedCharacters.add(id)
-            return id
-        })
-
-        const characterIds = resolveCharacterArray(
-            [snapshot.character_id_1, snapshot.character_id_2, snapshot.character_id_3],
-            "character",
-        )
-        const unisonCharacterIds = resolveCharacterArray(
-            [snapshot.unison_character_id_1, snapshot.unison_character_id_2, snapshot.unison_character_id_3],
-            "unison",
-        )
-
-        const usedEquipments = new Set<number>()
-        const equipmentIds: (number | null)[] = [
+        const characterName = (id: number) => characterTextFacts.getNameTitle(id).name
+        const snapshotMains = [
+            snapshot.character_id_1,
+            snapshot.character_id_2,
+            snapshot.character_id_3,
+        ]
+        const snapshotUnisons = [
+            snapshot.unison_character_id_1,
+            snapshot.unison_character_id_2,
+            snapshot.unison_character_id_3,
+        ]
+        const snapshotEquipments = [
             snapshot.equipment_id_1,
             snapshot.equipment_id_2,
             snapshot.equipment_id_3,
-        ].map((id, index) => {
-            if (id === null || !Number.isSafeInteger(id) || id <= 0) return null
-            const name = equipmentLookup[String(id)]?.name ?? `装备 #${id}`
-            if (usedEquipments.has(id)) {
-                missing.push({ kind: "equipment", slot: index + 1, id, name, reason: "duplicate" })
-                return null
-            }
-            if (equipmentInventory[String(id)] === undefined) {
-                missing.push({ kind: "equipment", slot: index + 1, id, name, reason: "not_owned" })
-                return null
-            }
-            usedEquipments.add(id)
-            return id
-        })
+        ]
+        const snapshotSouls = [
+            snapshot.ability_soul_id_1,
+            snapshot.ability_soul_id_2,
+            snapshot.ability_soul_id_3,
+        ]
 
+        // 先确定可用的主战角色；主战缺失时整槽丢弃，避免留下无主战的副位/装备/魂珠
+        const keptSlots: Array<{ sourceIndex: number; characterId: number }> = []
+        for (let index = 0; index < 3; index += 1) {
+            const id = snapshotMains[index]
+            if (id === null || !Number.isSafeInteger(id) || id <= 0) continue
+            const name = characterName(id)
+            if (usedCharacters.has(id)) {
+                missing.push({ kind: "character", slot: index + 1, id, name, reason: "duplicate" })
+                continue
+            }
+            if (!playerOwnsCharacterSync(playerId, id)) {
+                missing.push({ kind: "character", slot: index + 1, id, name, reason: "not_owned" })
+                continue
+            }
+            usedCharacters.add(id)
+            keptSlots.push({ sourceIndex: index, characterId: id })
+        }
+        if (keptSlots.length === 0) {
+            throw new PortalError(409, "NO_OWNED_UNITS", "当前存档未拥有该阵容中的任何主战角色，未覆盖原编队")
+        }
+
+        const characterIds: (number | null)[] = [null, null, null]
+        const unisonCharacterIds: (number | null)[] = [null, null, null]
+        const equipmentIds: (number | null)[] = [null, null, null]
+        const abilitySoulIds: (number | null)[] = [null, null, null]
+
+        const usedEquipments = new Set<number>()
         const existingSoulCounts = new Map<number, number>()
         for (const existingId of existingLoadout?.abilitySoulIds ?? []) {
             if (typeof existingId === "number" && Number.isSafeInteger(existingId) && existingId > 0) {
@@ -672,25 +674,53 @@ export function copyPortalLeaderboardParty(input: {
             }
         }
         const usedSoulCounts = new Map<number, number>()
-        const abilitySoulIds: (number | null)[] = [
-            snapshot.ability_soul_id_1,
-            snapshot.ability_soul_id_2,
-            snapshot.ability_soul_id_3,
-        ].map((id, index) => {
-            if (id === null || !Number.isSafeInteger(id) || id <= 0) return null
-            const name = itemLookup[String(id)]
-                ?? (equipmentLookup[String(id)]?.name ? `${equipmentLookup[String(id)].name}魂珠` : `魂珠 #${id}`)
-            const nextCount = (usedSoulCounts.get(id) ?? 0) + 1
-            const allowedCount = Math.max(
-                itemInventory[String(id)] ?? 0,
-                existingSoulCounts.get(id) ?? 0,
-            )
-            if (nextCount > allowedCount) {
-                missing.push({ kind: "ability_soul", slot: index + 1, id, name, reason: "shortage" })
-                return null
+
+        keptSlots.forEach(({ sourceIndex, characterId }, targetIndex) => {
+            characterIds[targetIndex] = characterId
+            const slotNumber = sourceIndex + 1
+
+            const unisonId = snapshotUnisons[sourceIndex]
+            if (unisonId !== null && Number.isSafeInteger(unisonId) && unisonId > 0) {
+                const name = characterName(unisonId)
+                if (usedCharacters.has(unisonId)) {
+                    missing.push({ kind: "unison", slot: slotNumber, id: unisonId, name, reason: "duplicate" })
+                } else if (!playerOwnsCharacterSync(playerId, unisonId)) {
+                    missing.push({ kind: "unison", slot: slotNumber, id: unisonId, name, reason: "not_owned" })
+                } else {
+                    usedCharacters.add(unisonId)
+                    unisonCharacterIds[targetIndex] = unisonId
+                }
             }
-            usedSoulCounts.set(id, nextCount)
-            return id
+
+            const equipmentId = snapshotEquipments[sourceIndex]
+            if (equipmentId !== null && Number.isSafeInteger(equipmentId) && equipmentId > 0) {
+                const name = equipmentLookup[String(equipmentId)]?.name ?? `装备 #${equipmentId}`
+                if (usedEquipments.has(equipmentId)) {
+                    missing.push({ kind: "equipment", slot: slotNumber, id: equipmentId, name, reason: "duplicate" })
+                } else if (equipmentInventory[String(equipmentId)] === undefined) {
+                    missing.push({ kind: "equipment", slot: slotNumber, id: equipmentId, name, reason: "not_owned" })
+                } else {
+                    usedEquipments.add(equipmentId)
+                    equipmentIds[targetIndex] = equipmentId
+                }
+            }
+
+            const soulId = snapshotSouls[sourceIndex]
+            if (soulId !== null && Number.isSafeInteger(soulId) && soulId > 0) {
+                const name = itemLookup[String(soulId)]
+                    ?? (equipmentLookup[String(soulId)]?.name ? `${equipmentLookup[String(soulId)].name}魂珠` : `魂珠 #${soulId}`)
+                const nextCount = (usedSoulCounts.get(soulId) ?? 0) + 1
+                const allowedCount = Math.max(
+                    itemInventory[String(soulId)] ?? 0,
+                    existingSoulCounts.get(soulId) ?? 0,
+                )
+                if (nextCount > allowedCount) {
+                    missing.push({ kind: "ability_soul", slot: slotNumber, id: soulId, name, reason: "shortage" })
+                } else {
+                    usedSoulCounts.set(soulId, nextCount)
+                    abilitySoulIds[targetIndex] = soulId
+                }
+            }
         })
 
         const copied = {
@@ -698,9 +728,6 @@ export function copyPortalLeaderboardParty(input: {
             unisonCharacters: unisonCharacterIds.filter(id => id !== null).length,
             equipments: equipmentIds.filter(id => id !== null).length,
             abilitySouls: abilitySoulIds.filter(id => id !== null).length,
-        }
-        if (copied.characters + copied.unisonCharacters + copied.equipments + copied.abilitySouls === 0) {
-            throw new PortalError(409, "NO_OWNED_UNITS", "当前存档未拥有该阵容中的任何角色、装备或魂珠，未覆盖原编队")
         }
 
         const validation = validatePartyLoadouts(

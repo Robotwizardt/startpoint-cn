@@ -1205,6 +1205,8 @@ test("portal leaderboards rank trials and mazes, record best snapshots, exclude 
     const legacyAcc = createAccount("lb-legacy")
     const emptyAcc = createAccount("lb-empty")
     const copyAcc = createAccount("lb-copy")
+    const orphanAcc = createAccount("lb-orphan")
+    const gearOnlyAcc = createAccount("lb-gear-only")
     const unboundAcc = createAccount("lb-unbound")
 
     const fastViewerId = 900001001
@@ -1223,6 +1225,14 @@ test("portal leaderboards rank trials and mazes, record best snapshots, exclude 
         INSERT INTO web_user_accounts (game_account_id, web_user_id, label, active_device_id, linked_at)
         VALUES (?, ?, ?, NULL, ?)
     `).run(emptyAcc.account.id, copier.user.id, "空号", new Date().toISOString())
+    getDb().prepare(`
+        INSERT INTO web_user_accounts (game_account_id, web_user_id, label, active_device_id, linked_at)
+        VALUES (?, ?, ?, NULL, ?)
+    `).run(orphanAcc.account.id, copier.user.id, "主位缺失号", new Date().toISOString())
+    getDb().prepare(`
+        INSERT INTO web_user_accounts (game_account_id, web_user_id, label, active_device_id, linked_at)
+        VALUES (?, ?, ?, NULL, ?)
+    `).run(gearOnlyAcc.account.id, copier.user.id, "仅装备魂珠号", new Date().toISOString())
 
     // Unauthenticated access rejected with 401
     assert.equal((await portalRequest("GET", "/api/portal/leaderboards", undefined, null)).statusCode, 401)
@@ -1633,11 +1643,10 @@ test("portal leaderboards rank trials and mazes, record best snapshots, exclude 
         equipments: 1,
         abilitySouls: 1,
     })
-    assert.equal(partial.missing.length, 4)
+    assert.equal(partial.missing.length, 2)
     assert.ok(partial.missing.some(m => m.kind === "character" && m.slot === 2 && m.reason === "not_owned"))
     assert.ok(partial.missing.some(m => m.kind === "unison" && m.slot === 1 && m.reason === "not_owned"))
-    assert.ok(partial.missing.some(m => m.kind === "equipment" && m.slot === 2 && m.reason === "not_owned"))
-    assert.ok(partial.missing.some(m => m.kind === "ability_soul" && m.slot === 2 && m.reason === "shortage"))
+    assert.equal(partial.missing.some(m => m.kind === "equipment" || m.kind === "ability_soul"), false, "missing main slot must not copy its equipment or soul")
 
     const savedPartial = getPlayerPartyGroupListSync(copyAcc.player.id, PartyCategory.NORMAL)["2"].list["3"]
     assert.deepEqual(savedPartial.characterIds, [c1, null, null])
@@ -1701,10 +1710,118 @@ test("portal leaderboards rank trials and mazes, record best snapshots, exclude 
         "SELECT detail FROM web_account_audit WHERE web_user_id = ? AND action = 'copy_leaderboard_party' ORDER BY id ASC",
     ).all(copier.user.id)
     assert.equal(copyAudits.length, 4)
-    assert.ok(copyAudits[0].detail.includes("missing=4"))
+    assert.ok(copyAudits[0].detail.includes("missing=2"))
     assert.ok(copyAudits[1].detail.includes("missing=0"))
     assert.ok(copyAudits[2].detail.includes("mode=solo"))
     assert.ok(copyAudits[3].detail.includes("mode=multi"))
+
+    // 主位缺失时整槽清空并紧凑到 1 号位，不保留无主战的副位/装备/魂珠
+    seedCharacter(orphanAcc.player.id, c1)
+    seedCharacter(orphanAcc.player.id, u1)
+    seedEquipment(orphanAcc.player.id, eq1)
+    setPlayerItemForMaintenanceSync(orphanAcc.player.id, soul1, 1)
+    recordPlayerQuestBestPartySync({
+        playerId: fastAcc.player.id,
+        section: 2,
+        questId: 1001002,
+        mode: "solo",
+        elapsedTimeMs: 20000,
+        score: 100,
+        clearRank: 6,
+        characterIds: [c2, c1, null],
+        unisonCharacterIds: [u1, null, null],
+        equipmentIds: [eq1, eq2, null],
+        abilitySoulIds: [soul1, null, null],
+        recordedAt: "2026-12-24T08:20:00.000Z",
+    })
+    const orphanResp = await portalRequest("POST", "/api/portal/leaderboards/copy-party", {
+        gameAccountId: orphanAcc.account.id,
+        section: 2,
+        questId: 1001002,
+        mode: "solo",
+        sourcePlayerId: fastAcc.player.id,
+        partyCategory: PartyCategory.NORMAL,
+        groupId: 4,
+        slot: 1,
+    }, copier.cookie)
+    assert.equal(orphanResp.statusCode, 200, orphanResp.payload)
+    const orphanJson = responseJson(orphanResp)
+    assert.equal(orphanJson.allOwned, false)
+    assert.deepEqual(orphanJson.copied, {
+        characters: 1,
+        unisonCharacters: 0,
+        equipments: 0,
+        abilitySouls: 0,
+    })
+    assert.equal(orphanJson.missing.length, 2)
+    assert.ok(orphanJson.missing.some(m => m.kind === "character" && m.slot === 1 && m.id === c2 && m.reason === "not_owned"))
+    assert.ok(orphanJson.missing.some(m => m.kind === "equipment" && m.slot === 2 && m.id === eq2 && m.reason === "not_owned"))
+    assert.equal(orphanJson.missing.some(m => m.kind === "unison" || m.kind === "ability_soul"), false)
+    const savedOrphan = getPlayerPartyGroupListSync(orphanAcc.player.id, PartyCategory.NORMAL)["4"].list["1"]
+    assert.deepEqual(savedOrphan.characterIds, [c1, null, null])
+    assert.deepEqual(savedOrphan.unisonCharacterIds, [null, null, null])
+    assert.deepEqual(savedOrphan.equipmentIds, [null, null, null])
+    assert.deepEqual(savedOrphan.abilitySoulIds, [null, null, null])
+
+    // 仅拥有装备/魂珠、没有可复制主战角色时必须拒绝，不覆盖原编队
+    seedEquipment(gearOnlyAcc.player.id, eq1)
+    setPlayerItemForMaintenanceSync(gearOnlyAcc.player.id, soul1, 1)
+    const gearPartyBefore = getPlayerPartyGroupListSync(gearOnlyAcc.player.id, PartyCategory.NORMAL)["1"].list["1"].name
+    const gearOnlyResp = await portalRequest("POST", "/api/portal/leaderboards/copy-party", {
+        gameAccountId: gearOnlyAcc.account.id,
+        section: 2,
+        questId: 1001002,
+        mode: "solo",
+        sourcePlayerId: fastAcc.player.id,
+        partyCategory: PartyCategory.NORMAL,
+        groupId: 1,
+        slot: 1,
+    }, copier.cookie)
+    assert.equal(gearOnlyResp.statusCode, 409)
+    assert.equal(responseJson(gearOnlyResp).code, "NO_OWNED_UNITS")
+    assert.equal(
+        getPlayerPartyGroupListSync(gearOnlyAcc.player.id, PartyCategory.NORMAL)["1"].list["1"].name,
+        gearPartyBefore,
+    )
+
+    // 历史脏编队修复：清空无主战槽位残留并紧凑，且幂等
+    const { sanitizeInvalidPartyLoadoutsSync } = require("../src/lib/party-group-persistence")
+    const dirtyParty = (name, characterIds, unisonCharacterIds, equipmentIds, abilitySoulIds) => ({
+        name,
+        characterIds,
+        unisonCharacterIds,
+        equipmentIds,
+        abilitySoulIds,
+        edited: true,
+        options: { allowOtherPlayersToHealMe: true },
+        category: PartyCategory.NORMAL,
+    })
+    updatePlayerPartySync(orphanAcc.player.id, 6, dirtyParty(
+        "脏编队1",
+        [null, c1, null],
+        [u1, u1, null],
+        [eq1, eq1, null],
+        [soul1, soul1, null],
+    ), 1)
+    updatePlayerPartySync(orphanAcc.player.id, 7, dirtyParty(
+        "脏编队2",
+        [c1, null, null],
+        [null, u1, null],
+        [null, eq1, null],
+        [null, soul1, null],
+    ), 1)
+    assert.equal(sanitizeInvalidPartyLoadoutsSync(getDb()), 2)
+    assert.equal(sanitizeInvalidPartyLoadoutsSync(getDb()), 0)
+    const repairedCompacted = getPlayerPartyGroupListSync(orphanAcc.player.id, PartyCategory.NORMAL)["1"].list["6"]
+    assert.deepEqual(repairedCompacted.characterIds, [c1, null, null])
+    assert.deepEqual(repairedCompacted.unisonCharacterIds, [u1, null, null])
+    assert.deepEqual(repairedCompacted.equipmentIds, [eq1, null, null])
+    assert.deepEqual(repairedCompacted.abilitySoulIds, [soul1, null, null])
+    const repairedOrphan = getPlayerPartyGroupListSync(orphanAcc.player.id, PartyCategory.NORMAL)["1"].list["7"]
+    assert.deepEqual(repairedOrphan.characterIds, [c1, null, null])
+    assert.deepEqual(repairedOrphan.unisonCharacterIds, [null, null, null])
+    assert.deepEqual(repairedOrphan.equipmentIds, [null, null, null])
+    assert.deepEqual(repairedOrphan.abilitySoulIds, [null, null, null])
 
     // Deleting source player cascades best-party snapshot rows
     getDb().prepare("DELETE FROM players WHERE id = ?").run(fastAcc.player.id)

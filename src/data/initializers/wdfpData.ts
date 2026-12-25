@@ -18,7 +18,10 @@ import { initializeServerGiftsSchemaSync } from "../schema/server-gifts";
 import { initializePlayerFollowsSchemaSync } from "../schema/player-follows";
 import { initializeRankingRewardClaimsSchemaSync } from "../schema/ranking-reward-claims";
 import { initializeQuestLeaderboardSchemaSync } from "../schema/quest-leaderboard";
-import { pruneSpecialEventPartyGroupsSync } from "../../lib/party-group-persistence";
+import {
+    pruneSpecialEventPartyGroupsSync,
+    sanitizeInvalidPartyLoadoutsSync,
+} from "../../lib/party-group-persistence";
 import { getRealNow } from "../../runtime/time/game-time";
 
 function getInitialDropMultiplier(): number {
@@ -737,6 +740,7 @@ export default function init(
     ensureSchemaColumn(database, "players_parties.before_battle_power")
     ensureSchemaColumn(database, "players_parties.allow_other_players_to_heal_me")
     pruneSpecialEventPartyGroupsSync(database)
+    sanitizeInvalidPartyLoadoutsSync(database)
 
     // database.prepare(`CREATE TABLE IF NOT EXISTS players_party_options (
     //     allow_other_players_to_heal_me INTEGER NOT NULL,
