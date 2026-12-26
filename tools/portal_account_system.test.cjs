@@ -1162,6 +1162,76 @@ test("redeem character selector ticket enforces ownership, co-op guard, ticket s
     )
 })
 
+test("portal save download exports bound player's V2 snapshot with guards and audit", async () => {
+    const owner = await registerPortal("save_owner")
+    const other = await registerPortal("save_other")
+    const owned = createAccount("save-owned")
+    const unbound = createAccount("save-unbound")
+    const noPlayer = insertAccountSync({
+        appId: "wf_cn",
+        idpAlias: "",
+        idpCode: "test",
+        idpId: `save-no-player-${++seq}-${Date.now()}`,
+        status: "normal",
+    })
+    const now = new Date().toISOString()
+    const insertBind = getDb().prepare(`
+        INSERT INTO web_user_accounts (game_account_id, web_user_id, label, active_device_id, linked_at)
+        VALUES (?, ?, ?, NULL, ?)
+    `)
+    insertBind.run(owned.account.id, owner.user.id, "下载测试", now)
+    insertBind.run(noPlayer.id, owner.user.id, "无玩家", now)
+    getDb().prepare("UPDATE players SET name = ? WHERE id = ?").run("备份玩家", owned.player.id)
+
+    assert.equal((await portalRequest("GET", `/api/portal/accounts/${owned.account.id}/save`, undefined, null)).statusCode, 401)
+
+    const forbidden = await portalRequest("GET", `/api/portal/accounts/${owned.account.id}/save`, undefined, other.cookie)
+    assert.equal(forbidden.statusCode, 403)
+    assert.equal(responseJson(forbidden).code, "ACCOUNT_FORBIDDEN")
+
+    const notBound = await portalRequest("GET", `/api/portal/accounts/${unbound.account.id}/save`, undefined, owner.cookie)
+    assert.equal(notBound.statusCode, 404)
+    assert.equal(responseJson(notBound).code, "ACCOUNT_NOT_FOUND")
+
+    const missingPlayer = await portalRequest("GET", `/api/portal/accounts/${noPlayer.id}/save`, undefined, owner.cookie)
+    assert.equal(missingPlayer.statusCode, 404)
+    assert.equal(responseJson(missingPlayer).code, "PLAYER_NOT_FOUND")
+
+    const invalidId = await portalRequest("GET", "/api/portal/accounts/0/save", undefined, owner.cookie)
+    assert.equal(invalidId.statusCode, 400)
+    assert.equal(responseJson(invalidId).code, "INVALID_ACCOUNT")
+
+    const response = await portalRequest("GET", `/api/portal/accounts/${owned.account.id}/save`, undefined, owner.cookie)
+    assert.equal(response.statusCode, 200, response.payload)
+    assert.match(String(response.headers["content-type"]), /application\/json/)
+    assert.match(
+        String(response.headers["content-disposition"]),
+        new RegExp(`^attachment; filename="save_${owned.account.id}_${owned.player.id}_\\d{8}T\\d{6}Z\\.json"$`),
+    )
+    assert.equal(response.headers["cache-control"], "no-store")
+
+    const snapshot = responseJson(response)
+    assert.equal(snapshot.schema, "starpoint-cn-save")
+    assert.equal(snapshot.formatVersion, 2)
+    assert.equal(snapshot.playerId, owned.player.id)
+    const tableNames = Object.values(snapshot.domains).flatMap(domain => Object.keys(domain.tables))
+    for (const table of ["web_users", "web_user_sessions", "web_user_accounts", "web_user_devices", "web_bind_codes", "web_account_audit"]) {
+        assert.ok(!tableNames.includes(table), `${table} must be excluded from portal save download`)
+    }
+    assert.ok(!tableNames.includes("players_quest_best_parties"))
+    const exportedPlayer = snapshot.domains.core.tables.players.find(player => player.id === owned.player.id)
+    assert.equal(exportedPlayer.name, "备份玩家")
+
+    const audits = getDb().prepare(`
+        SELECT detail FROM web_account_audit
+        WHERE web_user_id = ? AND game_account_id = ? AND action = 'download_save'
+        ORDER BY id ASC
+    `).all(owner.user.id, owned.account.id)
+    assert.equal(audits.length, 1)
+    assert.equal(audits[0].detail, `player=${owned.player.id};bytes=${Buffer.byteLength(response.payload, "utf8")}`)
+    assert.equal(getPlayerSync(owned.player.id).name, "备份玩家")
+})
+
 test("portal leaderboards rank trials and mazes, record best snapshots, exclude V2 save, and copy parties safely", async () => {
     const {
         isLeaderboardQuest,

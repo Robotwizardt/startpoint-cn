@@ -27,6 +27,7 @@ import {
     PortalError,
     confirmBindCode,
     deleteBoundGameAccount,
+    downloadBoundGameAccountSave,
     renameAccountLabel,
     renameDevice,
     requestBindCode,
@@ -320,6 +321,20 @@ const portalApiPlugin = async (fastify: FastifyInstance) => {
             gameAccountId,
         })
         return reply.status(200).send(result)
+    })
+
+    fastify.get("/accounts/:gameAccountId/save", { preHandler: rateLimitPreHandler(bindLimiter) }, async (request, reply) => {
+        const portalUser = requirePortalUser(request, reply)
+        if (!portalUser) return
+        const params = request.params as { gameAccountId?: unknown }
+        const gameAccountId = requirePositiveInt(params.gameAccountId, "INVALID_ACCOUNT", "无效的存档编号")
+        const result = downloadBoundGameAccountSave({
+            webUserId: portalUser.webUserId,
+            gameAccountId,
+        })
+        reply.header("content-disposition", `attachment; filename="${result.filename}"`)
+        reply.header("cache-control", "no-store")
+        return reply.type(result.contentType).send(result.serialized)
     })
 
     fastify.post("/accounts/redeem-selector-ticket", { preHandler: rateLimitPreHandler(bindLimiter) }, async (request, reply) => {

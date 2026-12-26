@@ -5,6 +5,7 @@ import { getAccountPlayersSync, getAccountSync } from "../../data/domains/accoun
 import { getPlayerCharacterSync, getPlayerCharactersSync } from "../../data/domains/character"
 import { MailType, insertMailSync } from "../../data/domains/mail"
 import { getPlayerSync } from "../../data/domains/player"
+import { exportPlayerSaveV2Sync } from "../../data/player-save/v2"
 import {
     getPlayerSingleQuestProgressSync,
     insertPlayerQuestProgressSync,
@@ -41,6 +42,7 @@ import { getCharacterStoryQuestIds, reconcileActiveMissionFacts } from "../missi
 import { getAwakeFactKeysFromRewardGrants } from "../mission/awake-reward-facts"
 import { settleCharacterStoryFactMissions } from "../mission/story-fact-settlement"
 import { getQuestFromCategorySync } from "../quest-content"
+import { PlayerSaveDownloadTooLargeError, serializePlayerSaveDownload } from "../../routes/web_api/player-save-download"
 import { isQuestOutOfPeriodAt } from "../quest/open-period"
 import {
     createRewardGrantExecutionPlan,
@@ -925,4 +927,70 @@ export function skipOwnedCharacterStories(input: {
         bumpEconomyGenerationForPlayer(playerId)
     }
     return result
+}
+
+export interface BoundGameAccountSaveDownload {
+    gameAccountId: number
+    playerId: number
+    filename: string
+    contentType: string
+    serialized: string
+    byteLength: number
+}
+
+function formatPortalSaveTimestamp(date: Date): string {
+    return date.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z")
+}
+
+export function downloadBoundGameAccountSave(input: {
+    webUserId: number
+    gameAccountId: number
+    nowRealDate?: Date
+}): BoundGameAccountSaveDownload {
+    if (!Number.isSafeInteger(input.gameAccountId) || input.gameAccountId <= 0) {
+        throw new PortalError(400, "INVALID_ACCOUNT", "无效的存档编号")
+    }
+    const bound = getWebUserAccountByGameAccountIdSync(input.gameAccountId)
+    if (!bound) {
+        throw new PortalError(404, "ACCOUNT_NOT_FOUND", "存档未绑定到当前门户用户")
+    }
+    if (bound.web_user_id !== input.webUserId) {
+        throw new PortalError(403, "ACCOUNT_FORBIDDEN", "无权下载该存档")
+    }
+    const playerId = resolvePlayerIdSync(input.gameAccountId)
+    if (playerId === null || getPlayerSync(playerId) === null) {
+        throw new PortalError(404, "PLAYER_NOT_FOUND", "未找到对应的游戏存档")
+    }
+
+    let serialized: string
+    try {
+        serialized = serializePlayerSaveDownload(exportPlayerSaveV2Sync(playerId))
+    } catch (error) {
+        if (error instanceof PlayerSaveDownloadTooLargeError) {
+            throw new PortalError(413, "SAVE_TOO_LARGE", "存档超过 64 MiB，暂时无法下载")
+        }
+        throw error
+    }
+
+    const nowRealDate = input.nowRealDate ?? new Date(getRealNowMs())
+    const byteLength = Buffer.byteLength(serialized, "utf8")
+    const stamp = formatPortalSaveTimestamp(nowRealDate)
+    const filename = `save_${input.gameAccountId}_${playerId}_${stamp}.json`
+    insertWebAccountAuditSync({
+        webUserId: input.webUserId,
+        gameAccountId: input.gameAccountId,
+        deviceId: bound.active_device_id,
+        action: "download_save",
+        detail: `player=${playerId};bytes=${byteLength}`,
+        createdAt: nowRealDate.toISOString(),
+    })
+
+    return {
+        gameAccountId: input.gameAccountId,
+        playerId,
+        filename,
+        contentType: "application/json; charset=utf-8",
+        serialized,
+        byteLength,
+    }
 }

@@ -225,6 +225,19 @@ type RequestOptions = {
     body?: unknown
 }
 
+function apiErrorFromPayload(response: Response, payload: unknown): ApiError {
+    const record = payload !== null && typeof payload === "object"
+        ? payload as { error?: unknown; code?: unknown }
+        : {}
+    const message = typeof record.error === "string" && record.error.length > 0
+        ? record.error
+        : `请求失败（${response.status}）`
+    const code = typeof record.code === "string" && record.code.length > 0
+        ? record.code
+        : "UNKNOWN"
+    return new ApiError(response.status, code, message)
+}
+
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
     const method = options.method ?? "GET"
     const headers: Record<string, string> = { "X-Portal-Request": "1" }
@@ -253,19 +266,46 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     }
 
     if (!response.ok) {
-        const record = payload !== null && typeof payload === "object"
-            ? payload as { error?: unknown; code?: unknown }
-            : {}
-        const message = typeof record.error === "string" && record.error.length > 0
-            ? record.error
-            : `请求失败（${response.status}）`
-        const code = typeof record.code === "string" && record.code.length > 0
-            ? record.code
-            : "UNKNOWN"
-        throw new ApiError(response.status, code, message)
+        throw apiErrorFromPayload(response, payload)
     }
 
     return payload as T
+}
+
+export interface PortalSaveDownload {
+    blob: Blob
+    filename: string
+}
+
+export async function downloadPortalAccountSave(gameAccountId: number): Promise<PortalSaveDownload> {
+    let response: Response
+    try {
+        response = await fetch(`/api/portal/accounts/${gameAccountId}/save`, {
+            method: "GET",
+            headers: { "X-Portal-Request": "1" },
+            credentials: "same-origin",
+        })
+    } catch {
+        throw new ApiError(0, "NETWORK_ERROR", "网络连接失败，请稍后重试")
+    }
+
+    if (!response.ok) {
+        const text = await response.text()
+        let payload: unknown = null
+        if (text.length > 0) {
+            try {
+                payload = JSON.parse(text)
+            } catch {
+                payload = null
+            }
+        }
+        throw apiErrorFromPayload(response, payload)
+    }
+
+    const disposition = response.headers.get("content-disposition") ?? ""
+    const match = /filename="?([^";]+)"?/i.exec(disposition)
+    const filename = match?.[1] ?? `save_${gameAccountId}.json`
+    return { blob: await response.blob(), filename }
 }
 
 export function describeError(error: unknown): string {

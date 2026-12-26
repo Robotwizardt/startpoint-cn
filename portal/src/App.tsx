@@ -3,6 +3,7 @@ import logoUrl from "./assets/logo.png"
 import {
     ApiError,
     describeError,
+    downloadPortalAccountSave,
     portalApi,
     type BindCodeChallenge,
     type PortalAccount,
@@ -533,6 +534,7 @@ function AccountCard({ account, devices, notify, onRefresh, onUnauthorized, onRe
     const [confirmingSkip, setConfirmingSkip] = useState(false)
     const [unbinding, setUnbinding] = useState(false)
     const [skippingStories, setSkippingStories] = useState(false)
+    const [downloadingSave, setDownloadingSave] = useState(false)
     const activeDevice = account.activeDeviceId !== null
         ? devices.find(device => device.deviceId === account.activeDeviceId) ?? null
         : null
@@ -591,6 +593,27 @@ function AccountCard({ account, devices, notify, onRefresh, onUnauthorized, onRe
         }
     }
 
+    const downloadSave = async () => {
+        setDownloadingSave(true)
+        try {
+            const { blob, filename } = await downloadPortalAccountSave(account.gameAccountId)
+            const url = URL.createObjectURL(blob)
+            const link = document.createElement("a")
+            link.href = url
+            link.download = filename
+            document.body.appendChild(link)
+            link.click()
+            link.remove()
+            window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+            notify("success", "存档备份已开始下载")
+        } catch (error) {
+            if (error instanceof ApiError && error.status === 401) onUnauthorized()
+            else notify("error", describeError(error))
+        } finally {
+            setDownloadingSave(false)
+        }
+    }
+
     return (
         <article className="card card-accent">
             <div className="card-head">
@@ -645,6 +668,15 @@ function AccountCard({ account, devices, notify, onRefresh, onUnauthorized, onRe
                     title={account.isInActiveRoom ? "共斗房间中不可操作" : undefined}
                 >
                     跳过角色剧情
+                </button>
+                <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => void downloadSave()}
+                    disabled={downloadingSave || unbinding || skippingStories || confirming || confirmingSkip || account.playerId === null}
+                    title={account.playerId === null ? "未找到游戏存档数据" : undefined}
+                >
+                    {downloadingSave ? "打包中" : "下载存档"}
                 </button>
                 <button
                     type="button"
