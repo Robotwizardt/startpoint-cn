@@ -1442,6 +1442,22 @@ test("portal leaderboards rank trials and mazes, record best snapshots, exclude 
         abilitySoulIds: [null, null, null],
         recordedAt: "2026-12-24T08:14:00.000Z",
     })
+    for (const [questId, elapsedTimeMs] of [[1003001, 23000], [1003002, 24000], [1003003, 25000]]) {
+        recordPlayerQuestBestPartySync({
+            playerId: fastAcc.player.id,
+            section: 2,
+            questId,
+            mode: "solo",
+            elapsedTimeMs,
+            score: 5500,
+            clearRank: 6,
+            characterIds: [c1, null, null],
+            unisonCharacterIds: [null, null, null],
+            equipmentIds: [null, null, null],
+            abilitySoulIds: [null, null, null],
+            recordedAt: "2026-12-24T08:14:30.000Z",
+        })
+    }
     recordPlayerQuestBestPartySync({
         playerId: fastAcc.player.id,
         section: 7,
@@ -1548,12 +1564,27 @@ test("portal leaderboards rank trials and mazes, record best snapshots, exclude 
     const bossMultiMeta = bossGroup.quests.find(q => q.questId === 1001001 && q.mode === "multi")
     assert.ok(bossSoloMeta)
     assert.ok(bossMultiMeta)
+    assert.equal(bossSoloMeta.name, "维·索拉斯 · 初级")
+    assert.equal(bossMultiMeta.name, "维·索拉斯 · 初级")
     assert.equal(bossSoloMeta.subGroup, "单人")
     assert.equal(bossMultiMeta.subGroup, "多人")
     assert.equal(bossSoloMeta.entryCount, 1)
     assert.equal(bossSoloMeta.snapshotCount, 1)
-    assert.ok(adventGroup.quests.some(q => q.questId === 1002 && q.mode === "solo" && q.subGroup === "单人"))
-    assert.ok(adventGroup.quests.some(q => q.questId === 1002 && q.mode === "multi" && q.subGroup === "多人"))
+    assert.equal(bossGroup.quests.find(q => q.questId === 1003001 && q.mode === "solo")?.name, "不死王瑞西塔尔 · 中级")
+    assert.equal(bossGroup.quests.find(q => q.questId === 1003002 && q.mode === "solo")?.name, "不死王瑞西塔尔 · 高级")
+    assert.equal(bossGroup.quests.find(q => q.questId === 1003003 && q.mode === "solo")?.name, "不死王瑞西塔尔 · 高级+")
+    const adventSoloMeta = adventGroup.quests.find(q => q.questId === 1002 && q.mode === "solo")
+    const adventMultiMeta = adventGroup.quests.find(q => q.questId === 1002 && q.mode === "multi")
+    assert.ok(adventSoloMeta)
+    assert.ok(adventMultiMeta)
+    assert.equal(adventSoloMeta.name, "黑雷的荒龙讨伐 · 伊尔考普斯 · 中级")
+    assert.equal(adventSoloMeta.subGroup, "单人")
+    assert.equal(adventMultiMeta.subGroup, "多人")
+    for (const group of catalog.groups) {
+        for (const quest of group.quests) {
+            assert.equal(quest.name.includes("::quest_rank::"), false, `placeholder leaked: ${quest.name}`)
+        }
+    }
 
     // Detail ordering & legacy fallback
     const trialDetail = responseJson(await portalRequest("GET", "/api/portal/leaderboards/11/3001", undefined, copier.cookie))
@@ -1573,6 +1604,7 @@ test("portal leaderboards rank trials and mazes, record best snapshots, exclude 
     // Boss / advent detail: snapshot-only, solo and multi separated
     const bossSoloDetail = responseJson(await portalRequest("GET", "/api/portal/leaderboards/2/1001001?mode=solo", undefined, copier.cookie))
     assert.equal(bossSoloDetail.quest.mode, "solo")
+    assert.equal(bossSoloDetail.quest.name, "维·索拉斯 · 初级")
     assert.equal(bossSoloDetail.quest.subGroup, "单人")
     assert.equal(bossSoloDetail.entries.length, 1)
     assert.equal(bossSoloDetail.entries[0].playerId, fastAcc.player.id)

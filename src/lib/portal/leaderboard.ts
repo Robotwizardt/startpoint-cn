@@ -166,6 +166,17 @@ const DEFAULT_LEADERBOARD_LIMIT = 50
 const MAX_LEADERBOARD_LIMIT = 100
 const PRIORITY_RANKING_EVENT_ID = 3 // 旋风试炼
 
+const QUEST_RANK_LABELS: Readonly<Record<number, string>> = Object.freeze({
+    1: "初级",
+    2: "中级",
+    3: "高级",
+    4: "超级",
+    5: "高级+",
+    6: "超级+",
+    7: "地狱级",
+    8: "决战级",
+})
+
 const catalogByRepository = new WeakMap<ReadonlyContentRepository, StaticLeaderboardCatalog>()
 
 function questKey(section: number, questId: number, mode: QuestLeaderboardMode = "solo"): string {
@@ -179,6 +190,24 @@ function resolveElement(rawElement: unknown): number | null {
         && rawElement <= 5
         ? rawElement
         : null
+}
+
+function resolveQuestRankLabel(rawRank: unknown): string | null {
+    if (typeof rawRank !== "number" || !Number.isSafeInteger(rawRank)) return null
+    return QUEST_RANK_LABELS[rawRank] ?? null
+}
+
+function formatQuestDisplayName(rawName: string, rawRank: unknown): string {
+    const baseName = rawName.trim()
+    const rankLabel = resolveQuestRankLabel(rawRank)
+    if (baseName.includes("::quest_rank::")) {
+        const replaced = rankLabel === null
+            ? baseName.replace(/\s*::quest_rank::\s*/g, " ")
+            : baseName.replace(/\s*::quest_rank::\s*/g, ` · ${rankLabel} `)
+        return replaced.replace(/\s+/g, " ").trim()
+    }
+    if (rankLabel === null || baseName.endsWith(rankLabel)) return baseName
+    return `${baseName} · ${rankLabel}`
 }
 
 function resolveChallengeSubGroup(questId: number): string {
@@ -274,7 +303,7 @@ function buildStaticCatalog(repository: ReadonlyContentRepository): StaticLeader
         }
     })
 
-    const bossTable = repository.table<Record<string, { readonly element?: unknown }>>(
+    const bossTable = repository.table<Record<string, { readonly element?: unknown; readonly questRank?: unknown }>>(
         "boss_battle_quest.json",
     )
     const bossIds = Object.keys(bossTable)
@@ -283,9 +312,10 @@ function buildStaticCatalog(repository: ReadonlyContentRepository): StaticLeader
         .sort((a, b) => a - b)
     const bossBaseNames = bossIds.map(id => {
         const rawName = questLookup[`${QuestCategory.BOSS_BATTLE}_${id}`]
-        return typeof rawName === "string" && rawName.trim() !== ""
+        const baseName = typeof rawName === "string" && rawName.trim() !== ""
             ? rawName.trim()
             : `领主 #${id}`
+        return formatQuestDisplayName(baseName, bossTable[String(id)]?.questRank)
     })
     const bossNameCounts = new Map<string, number>()
     for (const name of bossBaseNames) {
@@ -312,7 +342,7 @@ function buildStaticCatalog(repository: ReadonlyContentRepository): StaticLeader
         }
     })
 
-    const adventTable = repository.table<Record<string, { readonly element?: unknown }>>(
+    const adventTable = repository.table<Record<string, { readonly element?: unknown; readonly questRank?: unknown }>>(
         "advent_event_quest.json",
     )
     const adventIds = Object.keys(adventTable)
@@ -326,7 +356,8 @@ function buildStaticCatalog(repository: ReadonlyContentRepository): StaticLeader
             : `降临 #${questId}`
         const eventId = Math.floor(questId / 1000)
         const eventName = adventActivityById.get(eventId)
-        const displayBase = eventName ? `${eventName} · ${baseName}` : baseName
+        const rawDisplayBase = eventName ? `${eventName} · ${baseName}` : baseName
+        const displayBase = formatQuestDisplayName(rawDisplayBase, adventTable[String(questId)]?.questRank)
         return { questId, eventId, displayBase, element: resolveElement(adventTable[String(questId)]?.element) }
     })
     const adventNameCounts = new Map<string, number>()
