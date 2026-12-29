@@ -262,8 +262,8 @@
     ],
     "availableFrom": "2016-10-26 15:00:00",
     "availableUntil": null,
-    "stock": 20,
-    "monthlyStock": 20
+    "stock": 9999,
+    "monthlyStock": 9999
   },
   "100015": {
     "costs": [
@@ -281,8 +281,8 @@
     ],
     "availableFrom": "2016-10-26 15:00:00",
     "availableUntil": null,
-    "stock": 10,
-    "monthlyStock": 10
+    "stock": 9999,
+    "monthlyStock": 9999
   },
   "100016": {
     "costs": [
@@ -300,8 +300,8 @@
     ],
     "availableFrom": "2016-10-26 15:00:00",
     "availableUntil": null,
-    "stock": 5,
-    "monthlyStock": 5
+    "stock": 9999,
+    "monthlyStock": 9999
   },
   "100017": {
     "costs": [

@@ -22,6 +22,9 @@ interface ShopItem {
     availableFrom: string;
     availableUntil: string | null;
     stock: number;
+    dailyStock?: number;
+    monthlyStock?: number;
+    maxFrequency?: number;
     userCost?: { type: number; amount: number };
     shopCategoryId?: number;
     groupId?: number;
@@ -116,13 +119,17 @@ function main() {
         const existingItem = existingData[key];
 
         if (existingItem) {
-            // Update from CN master data, but keep user-edited dates.
+            // Update from CN master data, but keep user-edited dates and purchase limits.
             newData[key] = {
                 ...cdnItem,
                 availableFrom: existingItem.availableFrom !== cdnItem.availableFrom
                     ? existingItem.availableFrom : cdnItem.availableFrom,
                 availableUntil: existingItem.availableUntil !== null
                     ? existingItem.availableUntil : cdnItem.availableUntil,
+                stock: existingItem.stock ?? cdnItem.stock,
+                ...(existingItem.dailyStock === undefined ? {} : { dailyStock: existingItem.dailyStock }),
+                ...(existingItem.monthlyStock === undefined ? {} : { monthlyStock: existingItem.monthlyStock }),
+                ...(existingItem.maxFrequency === undefined ? {} : { maxFrequency: existingItem.maxFrequency }),
             };
             const oldRewards = JSON.stringify(existingItem.rewards);
             const newRewards = JSON.stringify(cdnItem.rewards);

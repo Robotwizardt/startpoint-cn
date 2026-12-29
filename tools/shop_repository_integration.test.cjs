@@ -12,6 +12,7 @@ const { ContentRepository } = require("../src/content/runtime/content-repository
 const {
     ContentSnapshotProvider,
 } = require("../src/content/runtime/content-snapshot")
+const { calculateShopStockQuantity } = require("../src/lib/shop/sales-stock")
 
 const SHOP_TABLES = Object.freeze([
     "general_shop.json",
@@ -69,6 +70,25 @@ test("ContentSnapshotProvider initializes and freezes all thirteen real bundled 
         const table = snapshot.repository.table(tableName)
         assert.deepEqual(table, expected, tableName)
         assertDeepFrozen(table)
+    }
+})
+
+test("bundled star grain stamina potions allow 9999 monthly purchases", () => {
+    const table = require("../assets/star_grain_shop.json")
+    const expected = [
+        ["100014", 5, 101],
+        ["100015", 10, 102],
+        ["100016", 15, 106],
+    ]
+    for (const [id, cost, rewardId] of expected) {
+        const item = table[id]
+        assert.equal(item.costs[0].id, 990008, id)
+        assert.equal(item.costs[0].amount, cost, id)
+        assert.deepEqual(item.rewards, [{ type: 0, id: rewardId, count: 1 }], id)
+        assert.equal(item.availableUntil, null, id)
+        assert.equal(item.stock, 9999, id)
+        assert.equal(item.monthlyStock, 9999, id)
+        assert.equal(calculateShopStockQuantity(item, { daily: 0, monthly: 30, total: 30 }), 9969, id)
     }
 })
 
