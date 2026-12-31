@@ -41,6 +41,12 @@ import {
     redeemCharacterSelectorTicket,
 } from "../../lib/portal/selector-exchange"
 import {
+    getEquipmentSelectorExchangeOptions,
+    redeemEquipmentSelectorTicket,
+} from "../../lib/portal/equipment-selector-exchange"
+import { buildShortUpCharacterGachaTimeline } from "../../lib/admin-clairvoyance"
+import { buildAdminActivityTimeline } from "../../lib/admin-activity"
+import {
     copyPortalLeaderboardParty,
     getPortalLeaderboardCatalog,
     getPortalLeaderboardDetail,
@@ -351,6 +357,46 @@ const portalApiPlugin = async (fastify: FastifyInstance) => {
             characterId,
         })
         return reply.status(200).send({ ok: true, ...result })
+    })
+
+    fastify.get("/accounts/:gameAccountId/equipment-selector-exchange", async (request, reply) => {
+        const portalUser = requirePortalUser(request, reply)
+        if (!portalUser) return
+        const params = request.params as { gameAccountId?: unknown }
+        const gameAccountId = requirePositiveInt(params.gameAccountId, "INVALID_ACCOUNT", "无效的存档编号")
+        const result = getEquipmentSelectorExchangeOptions({
+            webUserId: portalUser.webUserId,
+            gameAccountId,
+        })
+        return reply.status(200).send(result)
+    })
+
+    fastify.post("/accounts/redeem-equipment-selector-ticket", { preHandler: rateLimitPreHandler(bindLimiter) }, async (request, reply) => {
+        const portalUser = requirePortalUser(request, reply)
+        if (!portalUser) return
+        const body = bodyOf(request)
+        const gameAccountId = requirePositiveInt(body.gameAccountId, "INVALID_ACCOUNT", "无效的存档编号")
+        const ticketItemId = requirePositiveInt(body.ticketItemId, "INVALID_TICKET", "无效的自选券类型")
+        const equipmentId = requirePositiveInt(body.equipmentId, "INVALID_EQUIPMENT", "无效的装备编号")
+        const result = redeemEquipmentSelectorTicket({
+            webUserId: portalUser.webUserId,
+            gameAccountId,
+            ticketItemId,
+            equipmentId,
+        })
+        return reply.status(200).send({ ok: true, ...result })
+    })
+
+    fastify.get("/clairvoyance/gacha", async (request, reply) => {
+        const portalUser = requirePortalUser(request, reply)
+        if (!portalUser) return
+        return reply.status(200).send(buildShortUpCharacterGachaTimeline())
+    })
+
+    fastify.get("/clairvoyance/activity", async (request, reply) => {
+        const portalUser = requirePortalUser(request, reply)
+        if (!portalUser) return
+        return reply.status(200).send(buildAdminActivityTimeline())
     })
 
     fastify.get("/leaderboards", async (request, reply) => {

@@ -21,9 +21,16 @@ require("./test-workflow/bootstrap.cjs").bootstrap()
 const restoreContentSnapshot = require("./helpers/install-bundled-gameplay-snapshot.cjs")
     .installBundledGameplaySnapshot({
         additionalTableNames: [
+            "gacha.json",
             "gacha_pool.json",
+            "gacha_campaign_definitions.json",
+            "stars_gacha_campaign.json",
+            "gacha_exchange_rate.json",
             "cdndata/character_text.json",
             "event_activity.json",
+            "special_exchange_campaign.json",
+            "special_exchange_campaign_character.json",
+            "special_exchange_campaign_equipment.json",
         ],
     })
 process.once("exit", () => { restoreContentSnapshot() })
@@ -1160,6 +1167,221 @@ test("redeem character selector ticket enforces ownership, co-op guard, ticket s
         responseJson(overviewAfter).accounts.find(a => a.gameAccountId === owned.account.id).selectorTicketCount,
         0,
     )
+})
+
+test("redeem equipment selector ticket enforces ownership, co-op guard, ticket stock, catalog whitelist, duplicate stacks, and audit", async () => {
+    const { getPlayerEquipmentSync } = require("../src/data/domains/equipment")
+    const { getPlayerItemSync } = require("../src/data/domains/item")
+    const { setPlayerItemForMaintenanceSync } = require("../src/data/domains/item-maintenance")
+
+    const owner = await registerPortal("eqselowner", "Passw0rd!")
+    const other = await registerPortal("eqselother", "Passw0rd!")
+    const owned = createAccount("eqsel-owned")
+    const ownedViewerId = 910000201
+    createViewer(owned.account.id, ownedViewerId)
+    insertDeviceBindingSync(881022, owned.account.id)
+    getDb().prepare("UPDATE accounts SET takeover_udid = ? WHERE id = ?").run("eqsel-udid-1", owned.account.id)
+
+    const unbound = createAccount("eqsel-unbound")
+
+    const bind = await requestBindCode(owner.cookie, String(ownedViewerId), "account")
+    assert.equal(bind.response.statusCode, 200, bind.response.payload)
+    const code = codeFromMail(latestBindMail(owned.player.id))
+    const confirmed = await confirmBindCode(owner.cookie, bind.body.challengeId, code, { label: "装备券测试号" })
+    assert.equal(confirmed.statusCode, 200, confirmed.payload)
+
+    // Give 1x 999006 (特别装备自选券); 999011 (新手限定装备自选券) remains at 0
+    setPlayerItemForMaintenanceSync(owned.player.id, 999006, 1)
+
+    const overviewResp = await portalRequest("GET", "/api/portal/overview", undefined, owner.cookie)
+    assert.equal(overviewResp.statusCode, 200, overviewResp.payload)
+    const accountSummary = responseJson(overviewResp).accounts.find(a => a.gameAccountId === owned.account.id)
+    assert.equal(accountSummary.equipmentSelectorTicketCount, 1)
+
+    // Access control on GET equipment-selector-exchange
+    assert.equal(
+        (await portalRequest("GET", `/api/portal/accounts/${owned.account.id}/equipment-selector-exchange`, undefined, null)).statusCode,
+        401,
+    )
+    assert.equal(
+        (await portalRequest("GET", `/api/portal/accounts/${owned.account.id}/equipment-selector-exchange`, undefined, other.cookie)).statusCode,
+        403,
+    )
+    assert.equal(
+        (await portalRequest("GET", `/api/portal/accounts/${unbound.account.id}/equipment-selector-exchange`, undefined, owner.cookie)).statusCode,
+        404,
+    )
+
+    const optionsResp = await portalRequest(
+        "GET",
+        `/api/portal/accounts/${owned.account.id}/equipment-selector-exchange`,
+        undefined,
+        owner.cookie,
+    )
+    assert.equal(optionsResp.statusCode, 200, optionsResp.payload)
+    const options = responseJson(optionsResp)
+    assert.equal(options.tickets.length, 2)
+    assert.equal(options.tickets.find(t => t.itemId === 999006).count, 1)
+    assert.ok(options.tickets.find(t => t.itemId === 999006).name.length > 0)
+    assert.equal(options.tickets.find(t => t.itemId === 999011).count, 0)
+    assert.ok(options.equipments.length >= 40, `expected merged equipment lineup, got ${options.equipments.length}`)
+    assert.equal(new Set(options.equipments.map(e => e.id)).size, options.equipments.length, "装备目录不得重复")
+    assert.ok(options.equipments.some(e => e.id === 5010028), "特别装备自选券阵容应包含 5010028")
+    assert.equal(options.equipments.some(e => e.id === 700001), false, "非装备条目不得进入目录")
+
+    const targetNew = options.equipments.find(e => e.rarity === 5 && !e.owned)
+    assert.ok(targetNew, "expected an unowned 5-star equipment")
+    assert.equal(targetNew.owned, false)
+    assert.ok(targetNew.name.length > 0)
+    assert.ok(targetNew.category.length > 0)
+
+    // Forbidden & invalid inputs
+    const forbidden = await portalRequest("POST", "/api/portal/accounts/redeem-equipment-selector-ticket", {
+        gameAccountId: owned.account.id,
+        ticketItemId: 999006,
+        equipmentId: targetNew.id,
+    }, other.cookie)
+    assert.equal(forbidden.statusCode, 403)
+
+    const invalidTicket = await portalRequest("POST", "/api/portal/accounts/redeem-equipment-selector-ticket", {
+        gameAccountId: owned.account.id,
+        ticketItemId: 999002,
+        equipmentId: targetNew.id,
+    }, owner.cookie)
+    assert.equal(invalidTicket.statusCode, 400)
+    assert.equal(responseJson(invalidTicket).code, "INVALID_TICKET")
+
+    const invalidEquipment = await portalRequest("POST", "/api/portal/accounts/redeem-equipment-selector-ticket", {
+        gameAccountId: owned.account.id,
+        ticketItemId: 999006,
+        equipmentId: 999999,
+    }, owner.cookie)
+    assert.equal(invalidEquipment.statusCode, 400)
+    assert.equal(responseJson(invalidEquipment).code, "INVALID_EQUIPMENT")
+
+    const noStock = await portalRequest("POST", "/api/portal/accounts/redeem-equipment-selector-ticket", {
+        gameAccountId: owned.account.id,
+        ticketItemId: 999011,
+        equipmentId: targetNew.id,
+    }, owner.cookie)
+    assert.equal(noStock.statusCode, 409)
+    assert.equal(responseJson(noStock).code, "INSUFFICIENT_TICKET")
+
+    // Active co-op room blocks redemption with 409
+    const room = createRoom(1, 1001002, owned.player.id, ownedViewerId, 1, 0, 102)
+    addRoomMember(room.room_number, { nodeSessionId: "embedded", viewerId: ownedViewerId })
+    try {
+        const roomBlocked = await portalRequest("POST", "/api/portal/accounts/redeem-equipment-selector-ticket", {
+            gameAccountId: owned.account.id,
+            ticketItemId: 999006,
+            equipmentId: targetNew.id,
+        }, owner.cookie)
+        assert.equal(roomBlocked.statusCode, 409, roomBlocked.payload)
+        assert.equal(responseJson(roomBlocked).code, "ACTIVE_MULTI_ROOM")
+    } finally {
+        disbandRoom(room.room_number)
+    }
+
+    // Redeem unowned 5-star equipment using 999006
+    const redeemNew = await portalRequest("POST", "/api/portal/accounts/redeem-equipment-selector-ticket", {
+        gameAccountId: owned.account.id,
+        ticketItemId: 999006,
+        equipmentId: targetNew.id,
+    }, owner.cookie)
+    assert.equal(redeemNew.statusCode, 200, redeemNew.payload)
+    const redeemNewJson = responseJson(redeemNew)
+    assert.equal(redeemNewJson.ok, true)
+    assert.equal(redeemNewJson.ticketItemId, 999006)
+    assert.ok(redeemNewJson.ticketName.length > 0)
+    assert.equal(redeemNewJson.ticketCountAfter, 0)
+    assert.equal(redeemNewJson.equipment.id, targetNew.id)
+    assert.equal(redeemNewJson.equipment.name, targetNew.name)
+    assert.equal(redeemNewJson.equipment.rarity, targetNew.rarity)
+    assert.equal(redeemNewJson.equipment.category, targetNew.category)
+    assert.equal(redeemNewJson.stackAfter, 0)
+    assert.equal(getPlayerItemSync(owned.player.id, 999006), 0)
+    const equipmentNew = getPlayerEquipmentSync(owned.player.id, targetNew.id)
+    assert.ok(equipmentNew, "redeemed equipment must exist in save")
+    assert.equal(equipmentNew.stack, 0)
+
+    // Reusing depleted 999006 is rejected 409
+    const depleted = await portalRequest("POST", "/api/portal/accounts/redeem-equipment-selector-ticket", {
+        gameAccountId: owned.account.id,
+        ticketItemId: 999006,
+        equipmentId: targetNew.id,
+    }, owner.cookie)
+    assert.equal(depleted.statusCode, 409)
+    assert.equal(responseJson(depleted).code, "INSUFFICIENT_TICKET")
+
+    // Redeem the SAME (now owned) equipment using 999011 -> stack increments
+    setPlayerItemForMaintenanceSync(owned.player.id, 999011, 1)
+    const redeemDup = await portalRequest("POST", "/api/portal/accounts/redeem-equipment-selector-ticket", {
+        gameAccountId: owned.account.id,
+        ticketItemId: 999011,
+        equipmentId: targetNew.id,
+    }, owner.cookie)
+    assert.equal(redeemDup.statusCode, 200, redeemDup.payload)
+    const redeemDupJson = responseJson(redeemDup)
+    assert.equal(redeemDupJson.ok, true)
+    assert.equal(redeemDupJson.ticketItemId, 999011)
+    assert.equal(redeemDupJson.ticketCountAfter, 0)
+    assert.equal(redeemDupJson.stackAfter, 1)
+    assert.equal(getPlayerItemSync(owned.player.id, 999011), 0)
+    const equipmentAfterDup = getPlayerEquipmentSync(owned.player.id, targetNew.id)
+    assert.equal(equipmentAfterDup.stack, 1)
+
+    // Audit records exist for both redemptions
+    const audits = getDb().prepare(
+        "SELECT detail FROM web_account_audit WHERE web_user_id = ? AND game_account_id = ? AND action = 'redeem_equipment_selector_ticket' ORDER BY id ASC",
+    ).all(owner.user.id, owned.account.id)
+    assert.equal(audits.length, 2)
+    assert.equal(audits[0].detail, `ticket=999006;equipment=${targetNew.id}`)
+    assert.equal(audits[1].detail, `ticket=999011;equipment=${targetNew.id}`)
+
+    // Overview equipment ticket count is now 0
+    const overviewAfter = await portalRequest("GET", "/api/portal/overview", undefined, owner.cookie)
+    assert.equal(
+        responseJson(overviewAfter).accounts.find(a => a.gameAccountId === owned.account.id).equipmentSelectorTicketCount,
+        0,
+    )
+})
+
+test("portal clairvoyance endpoints require portal session and serve gacha and activity timelines", async () => {
+    const user = await registerPortal("clairvoyant", "Passw0rd!")
+
+    assert.equal((await portalRequest("GET", "/api/portal/clairvoyance/gacha", undefined, null)).statusCode, 401)
+    assert.equal((await portalRequest("GET", "/api/portal/clairvoyance/activity", undefined, null)).statusCode, 401)
+
+    const gachaResp = await portalRequest("GET", "/api/portal/clairvoyance/gacha", undefined, user.cookie)
+    assert.equal(gachaResp.statusCode, 200, gachaResp.payload)
+    const gacha = responseJson(gachaResp)
+    assert.equal(gacha.scope, "short-up-character-gacha")
+    assert.ok(Number.isFinite(Date.parse(gacha.currentTime)))
+    assert.ok(Array.isArray(gacha.timeline) && gacha.timeline.length > 0)
+    assert.ok(Array.isArray(gacha.searchIndex) && gacha.searchIndex.length > 0)
+    assert.equal(typeof gacha.searchIndex[0].characterId, "number")
+    assert.ok(Array.isArray(gacha.searchIndex[0].gachas))
+    const sampleGacha = gacha.timeline[0]
+    assert.equal(typeof sampleGacha.id, "number")
+    assert.equal(typeof sampleGacha.name, "string")
+    assert.ok(Number.isFinite(Date.parse(sampleGacha.startTime)))
+    assert.ok(Number.isFinite(Date.parse(sampleGacha.endTime)))
+    assert.ok(Array.isArray(sampleGacha.rateUpCharacters))
+    const sampleRateUp = sampleGacha.rateUpCharacters[0]
+    assert.equal(typeof sampleRateUp.id, "number")
+    assert.equal(typeof sampleRateUp.rank, "number")
+    assert.ok(sampleRateUp.rank >= 3 && sampleRateUp.rank <= 5)
+
+    const activityResp = await portalRequest("GET", "/api/portal/clairvoyance/activity", undefined, user.cookie)
+    assert.equal(activityResp.statusCode, 200, activityResp.payload)
+    const activity = responseJson(activityResp)
+    assert.equal(activity.scope, "event-quest")
+    assert.equal(activity.timeline.length, 243, "13 族主表共 243 行日程")
+    assert.equal(activity.timeline.length, activity.searchIndex.length)
+    const sampleActivity = activity.timeline[0]
+    assert.equal(typeof sampleActivity.family, "string")
+    assert.equal(typeof sampleActivity.name, "string")
+    assert.ok(Number.isFinite(Date.parse(sampleActivity.startTime)))
 })
 
 test("portal save download exports bound player's V2 snapshot with guards and audit", async () => {

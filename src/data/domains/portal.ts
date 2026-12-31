@@ -14,6 +14,12 @@ export const PORTAL_CHARACTER_SELECTOR_TICKET_IDS: readonly number[] = Object.fr
     990007, // 新手冲刺自选券
 ])
 
+/** 玩家门户可消耗的装备自选券白名单（CN 1.4.54） */
+export const PORTAL_EQUIPMENT_SELECTOR_TICKET_IDS: readonly number[] = Object.freeze([
+    999006, // 特殊装备道具交换券
+    999011, // 新手限定装备自选券
+])
+
 export interface WebUserRow {
     id: number
     username: string
@@ -81,6 +87,7 @@ export interface WebUserOverviewAccount {
     label: string | null
     isInActiveRoom: boolean
     selectorTicketCount: number
+    equipmentSelectorTicketCount: number
 }
 
 export interface WebUserOverviewDevice {
@@ -460,6 +467,14 @@ export function listWebUserOverviewSync(webUserId: number): {
             const amount = ticketBalances[String(ticketId)] ?? 0
             if (amount > 0) selectorTicketCount += amount
         }
+        const equipmentTicketBalances = playerId !== null
+            ? getPlayerItemsByIdsSync(playerId, PORTAL_EQUIPMENT_SELECTOR_TICKET_IDS)
+            : {}
+        let equipmentSelectorTicketCount = 0
+        for (const ticketId of PORTAL_EQUIPMENT_SELECTOR_TICKET_IDS) {
+            const amount = equipmentTicketBalances[String(ticketId)] ?? 0
+            if (amount > 0) equipmentSelectorTicketCount += amount
+        }
         return {
             gameAccountId: row.game_account_id,
             playerId,
@@ -473,6 +488,7 @@ export function listWebUserOverviewSync(webUserId: number): {
             label: row.label ?? null,
             isInActiveRoom,
             selectorTicketCount,
+            equipmentSelectorTicketCount,
         }
     })
     const deviceRows = listWebUserDevicesByUserIdSync(webUserId)

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import logoUrl from "./assets/logo.png"
+import EquipmentExchangeModal from "./EquipmentExchangeModal"
+import ClairvoyancePanel from "./ClairvoyancePanel"
 import {
     ApiError,
     describeError,
@@ -23,7 +25,7 @@ import {
 type Notify = (kind: "success" | "error", message: string) => void
 type BindMode = "account" | "device"
 type ThemeMode = "light" | "dark"
-type PortalView = "accounts" | "leaderboards"
+type PortalView = "accounts" | "leaderboards" | "clairvoyance"
 
 const THEME_STORAGE_KEY = "starpoint-portal-theme"
 
@@ -82,6 +84,7 @@ export default function App() {
     const [bindMode, setBindMode] = useState<BindMode | null>(null)
     const [deletingAccount, setDeletingAccount] = useState<PortalAccount | null>(null)
     const [selectorAccount, setSelectorAccount] = useState<PortalAccount | null>(null)
+    const [equipmentSelectorAccount, setEquipmentSelectorAccount] = useState<PortalAccount | null>(null)
     const [activeView, setActiveView] = useState<PortalView>("accounts")
     const [toast, setToast] = useState<ToastState | null>(null)
     const toastCounter = useRef(0)
@@ -200,7 +203,9 @@ export default function App() {
                         <div className="page-header">
                             <div>
                                 <span className="page-eyebrow">PLAYER PORTAL</span>
-                                <h1 className="page-title">{activeView === "accounts" ? "存档与设备" : "排行榜"}</h1>
+                                <h1 className="page-title">
+                                    {activeView === "accounts" ? "存档与设备" : activeView === "leaderboards" ? "排行榜" : "千里眼"}
+                                </h1>
                             </div>
                         </div>
 
@@ -222,6 +227,15 @@ export default function App() {
                                 onClick={() => setActiveView("leaderboards")}
                             >
                                 排行榜
+                            </button>
+                            <button
+                                type="button"
+                                role="tab"
+                                aria-selected={activeView === "clairvoyance"}
+                                className={`tab${activeView === "clairvoyance" ? " active" : ""}`}
+                                onClick={() => setActiveView("clairvoyance")}
+                            >
+                                千里眼
                             </button>
                         </div>
 
@@ -251,6 +265,7 @@ export default function App() {
                                                 onUnauthorized={handleUnauthorized}
                                                 onRequestDelete={setDeletingAccount}
                                                 onRequestSelector={setSelectorAccount}
+                                                onRequestEquipmentSelector={setEquipmentSelectorAccount}
                                             />
                                         ))}
                                     </div>
@@ -285,12 +300,14 @@ export default function App() {
                                 )}
                             </section>
                         </div>
-                        ) : (
+                        ) : activeView === "leaderboards" ? (
                             <LeaderboardPanel
                                 accounts={overview.accounts}
                                 notify={notify}
                                 onUnauthorized={handleUnauthorized}
                             />
+                        ) : (
+                            <ClairvoyancePanel onUnauthorized={handleUnauthorized} />
                         )}
                     </main>
                 </div>
@@ -335,6 +352,20 @@ export default function App() {
                     onRedeemed={refresh}
                     onUnauthorized={() => {
                         setSelectorAccount(null)
+                        handleUnauthorized()
+                    }}
+                />
+            )}
+
+            {equipmentSelectorAccount !== null && overview !== null && (
+                <EquipmentExchangeModal
+                    account={equipmentSelectorAccount}
+                    accountName={friendlyAccountName(equipmentSelectorAccount)}
+                    notify={notify}
+                    onClose={() => setEquipmentSelectorAccount(null)}
+                    onRedeemed={refresh}
+                    onUnauthorized={() => {
+                        setEquipmentSelectorAccount(null)
                         handleUnauthorized()
                     }}
                 />
@@ -524,11 +555,12 @@ function InlineRename({ value, placeholder, ariaLabel, onSave }: {
     )
 }
 
-function AccountCard({ account, devices, notify, onRefresh, onUnauthorized, onRequestDelete, onRequestSelector }: SharedCardProps & {
+function AccountCard({ account, devices, notify, onRefresh, onUnauthorized, onRequestDelete, onRequestSelector, onRequestEquipmentSelector }: SharedCardProps & {
     account: PortalAccount
     devices: PortalDevice[]
     onRequestDelete: (account: PortalAccount) => void
     onRequestSelector: (account: PortalAccount) => void
+    onRequestEquipmentSelector: (account: PortalAccount) => void
 }) {
     const [confirming, setConfirming] = useState(false)
     const [confirmingSkip, setConfirmingSkip] = useState(false)
@@ -656,6 +688,19 @@ function AccountCard({ account, devices, notify, onRefresh, onUnauthorized, onRe
                     title={account.isInActiveRoom ? "共斗房间中不可操作" : undefined}
                 >
                     {account.selectorTicketCount > 0 ? `自选券兑换 (${account.selectorTicketCount})` : "自选券兑换"}
+                </button>
+                <button
+                    type="button"
+                    className={`btn btn-sm${account.equipmentSelectorTicketCount > 0 ? " btn-primary" : ""}`}
+                    onClick={() => {
+                        setConfirming(false)
+                        setConfirmingSkip(false)
+                        onRequestEquipmentSelector(account)
+                    }}
+                    disabled={unbinding || skippingStories || confirming || confirmingSkip || account.isInActiveRoom}
+                    title={account.isInActiveRoom ? "共斗房间中不可操作" : undefined}
+                >
+                    {account.equipmentSelectorTicketCount > 0 ? `装备自选券兑换 (${account.equipmentSelectorTicketCount})` : "装备自选券兑换"}
                 </button>
                 <button
                     type="button"

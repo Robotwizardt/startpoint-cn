@@ -28,6 +28,7 @@ export interface PortalAccount {
     label: string | null
     isInActiveRoom: boolean
     selectorTicketCount: number
+    equipmentSelectorTicketCount: number
 }
 
 export interface PortalSelectorTicketBalance {
@@ -73,6 +74,106 @@ export interface PortalRedeemSelectorTicketResult {
         name: string
         amount: number
     } | null
+}
+
+export interface PortalEquipmentSelectorTicketBalance {
+    itemId: number
+    name: string
+    count: number
+}
+
+export interface PortalEquipmentSelectorOption {
+    id: number
+    name: string
+    rarity: number
+    category: string
+    owned: boolean
+}
+
+export interface PortalEquipmentSelectorExchangeOptions {
+    gameAccountId: number
+    playerId: number
+    isInActiveRoom: boolean
+    tickets: PortalEquipmentSelectorTicketBalance[]
+    equipments: PortalEquipmentSelectorOption[]
+}
+
+export interface PortalRedeemEquipmentSelectorTicketResult {
+    ok: true
+    gameAccountId: number
+    ticketItemId: number
+    ticketName: string
+    ticketCountAfter: number
+    equipment: {
+        id: number
+        name: string
+        rarity: number
+        category: string
+    }
+    stackAfter: number
+}
+
+export interface PortalClairvoyanceCharacter {
+    id: number
+    name: string
+    title: string
+    rarity: number | null
+    element: number | null
+    rank: number
+    odds: number
+    isLimited: boolean
+    isExchangeable: boolean
+}
+
+export interface PortalClairvoyanceGacha {
+    id: number
+    name: string
+    type: "character"
+    pageKind: number
+    startDate: string
+    endDate: string
+    startTime: string
+    endTime: string
+    durationDays: number
+    rateUpCharacters: PortalClairvoyanceCharacter[]
+}
+
+export interface PortalClairvoyanceGachaTimeline {
+    scope: "short-up-character-gacha"
+    currentTime: string
+    current: PortalClairvoyanceGacha[]
+    timeline: PortalClairvoyanceGacha[]
+    searchIndex: Array<{
+        characterId: number
+        name: string
+        title: string
+        gachas: Array<Pick<PortalClairvoyanceGacha, "id" | "name" | "startDate" | "endDate">>
+    }>
+}
+
+export interface PortalClairvoyanceActivityEvent {
+    eventId: number
+    family: string
+    familyLabel: string
+    stringId: string
+    name: string
+    startTime: string
+    activeEndTime: string | null
+    closeEndTime: string | null
+}
+
+export interface PortalClairvoyanceActivityTimeline {
+    scope: "event-quest"
+    currentTime: string
+    timeline: PortalClairvoyanceActivityEvent[]
+    searchIndex: Array<{
+        eventId: number
+        family: string
+        familyLabel: string
+        stringId: string
+        name: string
+        aliases: string[]
+    }>
 }
 
 export interface PortalDevice {
@@ -327,6 +428,8 @@ export function describeError(error: unknown): string {
                 return "不支持的自选券类型"
             case "INVALID_CHARACTER":
                 return "目标角色不在可兑换范围内"
+            case "INVALID_EQUIPMENT":
+                return "目标装备不在可兑换范围内"
             case "CODE_RATE_LIMITED":
                 return "验证码请求过于频繁，请稍后再试"
             case "RATE_LIMITED":
@@ -430,6 +533,17 @@ export const portalApi = {
     }),
     getSelectorExchange: (gameAccountId: number) =>
         request<PortalSelectorExchangeOptions>(`/accounts/${gameAccountId}/selector-exchange`),
+    getEquipmentSelectorExchange: (gameAccountId: number) =>
+        request<PortalEquipmentSelectorExchangeOptions>(`/accounts/${gameAccountId}/equipment-selector-exchange`),
+    redeemEquipmentSelectorTicket: (gameAccountId: number, ticketItemId: number, equipmentId: number) =>
+        request<PortalRedeemEquipmentSelectorTicketResult>("/accounts/redeem-equipment-selector-ticket", {
+            method: "POST",
+            body: { gameAccountId, ticketItemId, equipmentId },
+        }),
+    getClairvoyanceGacha: () =>
+        request<PortalClairvoyanceGachaTimeline>("/clairvoyance/gacha"),
+    getClairvoyanceActivity: () =>
+        request<PortalClairvoyanceActivityTimeline>("/clairvoyance/activity"),
     redeemSelectorTicket: (gameAccountId: number, ticketItemId: number, characterId: number) =>
         request<PortalRedeemSelectorTicketResult>("/accounts/redeem-selector-ticket", {
             method: "POST",

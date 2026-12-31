@@ -1531,3 +1531,277 @@ button:disabled {
   font-size: 12px;
   color: var(--ink);
 }
+
+/* ── 装备自选券兑换 ── */
+
+.equip-option {
+  padding: 8px 10px;
+}
+
+.equip-option-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.equip-option-thumb {
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  object-fit: contain;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.equip-option-copy {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.equip-option-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.equip-category-tag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--th-bg);
+  color: var(--ink-soft);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* ── 门户千里眼 ── */
+
+.portal-nav-tabs {
+  max-width: 420px;
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.cv-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.cv-subtabs {
+  max-width: 280px;
+  margin-bottom: 0;
+}
+
+.cv-tab-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.cv-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+}
+
+.cv-group-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.cv-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cv-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+}
+
+.cv-card.cv-state-ended {
+  opacity: 0.72;
+}
+
+.cv-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.cv-card-title-wrap {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.cv-card-title {
+  margin: 0 0 4px;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--ink);
+}
+
+.cv-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+.cv-meta-id {
+  font-family: PortalMono, ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.cv-family-tag {
+  padding: 1px 7px;
+  border-radius: 4px;
+  background: var(--info-bg);
+  color: var(--water);
+  font-weight: 600;
+}
+
+.cv-card-badges {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.badge.cv-badge-live {
+  color: var(--wind);
+  background: var(--ok-bg);
+  border-color: color-mix(in srgb, var(--wind) 28%, transparent);
+}
+
+.badge.cv-badge-upcoming {
+  color: var(--water);
+  background: var(--info-bg);
+  border-color: color-mix(in srgb, var(--water) 28%, transparent);
+}
+
+.badge.cv-badge-ended {
+  color: var(--ink-soft);
+  background: var(--th-bg);
+  border-color: var(--line);
+}
+
+.badge.cv-badge-exchanging {
+  color: var(--thunder);
+  background: var(--warn-bg);
+  border-color: color-mix(in srgb, var(--thunder) 32%, transparent);
+}
+
+.cv-relative {
+  font-family: PortalMono, ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+.cv-char-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+
+@media (min-width: 640px) {
+  .cv-char-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.cv-char-chip {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--stat-bg);
+  min-width: 0;
+}
+
+.cv-char-avatar {
+  flex: 0 0 auto;
+  width: 42px;
+  height: 42px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.cv-char-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cv-char-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.cv-char-name {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cv-char-title {
+  font-size: 12px;
+  color: var(--ink-soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cv-char-meta {
+  display: flex;
+  gap: 8px;
+  font-family: PortalMono, ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--ink-soft);
+}
+
+.cv-flag-exchange {
+  background: var(--info-bg);
+  color: var(--water);
+  border: 1px solid color-mix(in srgb, var(--water) 28%, transparent);
+}
+
+.cv-family-row {
+  max-height: 92px;
+  overflow-y: auto;
+}
+
+.cv-error {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
