@@ -28,10 +28,6 @@ import {
     type RewardGrantExecutionResult,
 } from "../reward-grant"
 import { createRewardGrantItemOverflowPolicy } from "../reward-grant-item-overflow"
-import {
-    getSpecialExchangeCampaignTable,
-    getSpecialExchangeEquipmentLineups,
-} from "../special-exchange/catalog"
 import { RewardType } from "../types/rewards"
 import { PortalError, isAccountInActiveMultiRoom } from "./service"
 
@@ -47,7 +43,12 @@ const EQUIPMENT_CATEGORY_ORDER: Readonly<Record<string, number>> = Object.freeze
     杖: 7,
     书: 8,
     盾: 9,
+    饰品: 10,
+    CN专属: 11,
 })
+
+// 这些条目在装备表里但不属于可装备武器/饰品，不允许通过自选券兑换。
+const NON_SELECTABLE_EQUIPMENT_CATEGORIES = new Set(["主线宝珠", "练习勋章", "勋章", "不可装备"])
 
 export interface PortalSelectableEquipmentEntry {
     readonly id: number
@@ -98,25 +99,13 @@ const catalogByRepository = new WeakMap<ReadonlyContentRepository, PortalSelecta
 function buildSelectableEquipmentCatalog(
     repository: ReadonlyContentRepository,
 ): PortalSelectableEquipmentCatalog {
-    const campaigns = getSpecialExchangeCampaignTable(repository)
-    const lineups = getSpecialExchangeEquipmentLineups(repository)
     const lookup = getEquipmentContentCatalog(repository).lookup
 
-    const candidateIds = new Set<number>()
-    for (const campaign of Object.values(campaigns)) {
-        if (campaign.type !== 1) continue
-        if (!PORTAL_EQUIPMENT_SELECTOR_TICKET_ID_SET.has(campaign.ticketItemId)) continue
-        const lineup = lineups[String(campaign.campaignId)]
-        if (!Array.isArray(lineup)) continue
-        for (const id of lineup) {
-            if (typeof id === "number" && Number.isSafeInteger(id) && id > 0) candidateIds.add(id)
-        }
-    }
-
     const list: PortalSelectableEquipmentEntry[] = []
-    for (const id of candidateIds) {
-        const entry = lookup[String(id)]
-        if (entry === undefined) continue
+    for (const [rawId, entry] of Object.entries(lookup)) {
+        const id = Number(rawId)
+        if (!Number.isSafeInteger(id) || id <= 0) continue
+        if (NON_SELECTABLE_EQUIPMENT_CATEGORIES.has(entry.category)) continue
         const rarity = Number.parseInt(entry.rarity, 10)
         if (!Number.isFinite(rarity)) continue
         list.push(Object.freeze({

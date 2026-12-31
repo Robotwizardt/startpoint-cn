@@ -1224,13 +1224,20 @@ test("redeem equipment selector ticket enforces ownership, co-op guard, ticket s
     assert.equal(options.tickets.find(t => t.itemId === 999006).count, 1)
     assert.ok(options.tickets.find(t => t.itemId === 999006).name.length > 0)
     assert.equal(options.tickets.find(t => t.itemId === 999011).count, 0)
-    assert.ok(options.equipments.length >= 40, `expected merged equipment lineup, got ${options.equipments.length}`)
+    assert.equal(options.equipments.length, 416, `expected all equippable equipment, got ${options.equipments.length}`)
     assert.equal(new Set(options.equipments.map(e => e.id)).size, options.equipments.length, "装备目录不得重复")
-    assert.ok(options.equipments.some(e => e.id === 5010028), "特别装备自选券阵容应包含 5010028")
+    assert.ok(options.equipments.some(e => e.id === 5010028), "武器应可兑换")
+    assert.ok(options.equipments.some(e => e.id === 5090001 && e.category === "饰品"), "饰品应可兑换")
+    assert.ok(options.equipments.some(e => e.id === 5095001 && e.category === "CN专属"), "CN专属应可兑换")
     assert.equal(options.equipments.some(e => e.id === 700001), false, "非装备条目不得进入目录")
+    for (const excludedId of [100001, 200001, 200006, 300001]) {
+        assert.equal(options.equipments.some(e => e.id === excludedId), false, `非可装备条目 ${excludedId} 不得进入目录`)
+    }
 
-    const targetNew = options.equipments.find(e => e.rarity === 5 && !e.owned)
-    assert.ok(targetNew, "expected an unowned 5-star equipment")
+    // 使用不在原 40 件特殊活动阵容中的饰品验证可装备目录全量可兑换。
+    const targetNew = options.equipments.find(e => e.id === 5090001)
+    assert.ok(targetNew, "expected 5-star accessory 5090001")
+    assert.equal(targetNew.category, "饰品")
     assert.equal(targetNew.owned, false)
     assert.ok(targetNew.name.length > 0)
     assert.ok(targetNew.category.length > 0)
@@ -1258,6 +1265,14 @@ test("redeem equipment selector ticket enforces ownership, co-op guard, ticket s
     }, owner.cookie)
     assert.equal(invalidEquipment.statusCode, 400)
     assert.equal(responseJson(invalidEquipment).code, "INVALID_EQUIPMENT")
+
+    const nonSelectable = await portalRequest("POST", "/api/portal/accounts/redeem-equipment-selector-ticket", {
+        gameAccountId: owned.account.id,
+        ticketItemId: 999006,
+        equipmentId: 300001,
+    }, owner.cookie)
+    assert.equal(nonSelectable.statusCode, 400)
+    assert.equal(responseJson(nonSelectable).code, "INVALID_EQUIPMENT")
 
     const noStock = await portalRequest("POST", "/api/portal/accounts/redeem-equipment-selector-ticket", {
         gameAccountId: owned.account.id,
