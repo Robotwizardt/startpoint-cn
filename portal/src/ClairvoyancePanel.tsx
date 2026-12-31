@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
     ApiError,
     describeError,
@@ -15,6 +15,7 @@ type GachaStateFilter = "all" | "live" | "upcoming" | "ended"
 type ActivityStateFilter = "all" | "live" | "upcoming" | "ended"
 
 const CHARACTER_AVATAR_BASE = "/portal/avatars"
+const PAGE_SIZE = 20
 
 const ELEMENT_LABELS: Readonly<Record<number, string>> = Object.freeze({
     0: "火",
@@ -79,6 +80,78 @@ function stateBadgeLabel(state: "live" | "upcoming" | "ended"): string {
     return "已结束"
 }
 
+
+function getPageItems(current: number, pageCount: number): Array<number | "ellipsis"> {
+    if (pageCount <= 7) return Array.from({ length: pageCount }, (_, index) => index + 1)
+    const pages = new Set<number>([1, pageCount, current - 1, current, current + 1])
+    if (current <= 3) {
+        pages.add(2)
+        pages.add(3)
+        pages.add(4)
+    }
+    if (current >= pageCount - 2) {
+        pages.add(pageCount - 1)
+        pages.add(pageCount - 2)
+        pages.add(pageCount - 3)
+    }
+    const sorted = [...pages].filter(page => page >= 1 && page <= pageCount).sort((a, b) => a - b)
+    const items: Array<number | "ellipsis"> = []
+    let previous = 0
+    for (const page of sorted) {
+        if (page - previous > 1) items.push("ellipsis")
+        items.push(page)
+        previous = page
+    }
+    return items
+}
+
+function PaginationBar({ page, pageCount, total, onPageChange }: {
+    page: number
+    pageCount: number
+    total: number
+    onPageChange: (page: number) => void
+}) {
+    if (pageCount <= 1) return null
+    return (
+        <nav className="cv-pagination" aria-label="千里眼分页">
+            <span className="cv-pagination-info">共 {total} 条 · 第 {page} / {pageCount} 页</span>
+            <div className="cv-pagination-pages">
+                <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={page <= 1}
+                    onClick={() => onPageChange(page - 1)}
+                >
+                    上一页
+                </button>
+                {getPageItems(page, pageCount).map((item, index) => (
+                    item === "ellipsis"
+                        ? <span key={`ellipsis-${index}`} className="cv-pagination-ellipsis">…</span>
+                        : (
+                            <button
+                                key={item}
+                                type="button"
+                                className={`btn btn-sm cv-page-btn${item === page ? " active" : ""}`}
+                                aria-current={item === page ? "page" : undefined}
+                                onClick={() => onPageChange(item)}
+                            >
+                                {item}
+                            </button>
+                        )
+                ))}
+                <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={page >= pageCount}
+                    onClick={() => onPageChange(page + 1)}
+                >
+                    下一页
+                </button>
+            </div>
+        </nav>
+    )
+}
+
 function CharacterChip({ character }: { character: PortalClairvoyanceCharacter }) {
     const elementLabel = character.element !== null
         ? ELEMENT_LABELS[character.element] ?? null
@@ -121,6 +194,8 @@ function GachaPanel({ onUnauthorized }: { onUnauthorized: () => void }) {
     const [attempted, setAttempted] = useState(false)
     const [query, setQuery] = useState("")
     const [stateFilter, setStateFilter] = useState<GachaStateFilter>("all")
+    const [page, setPage] = useState(1)
+    const panelRef = useRef<HTMLDivElement>(null)
 
     const load = useCallback(async () => {
         setLoading(true)
@@ -177,6 +252,35 @@ function GachaPanel({ onUnauthorized }: { onUnauthorized: () => void }) {
         return { live, upcoming, ended }
     }, [filtered, nowMs])
 
+    useEffect(() => {
+        setPage(1)
+    }, [query, stateFilter])
+
+    const ordered = useMemo(
+        () => [...grouped.live, ...grouped.upcoming, ...grouped.ended],
+        [grouped],
+    )
+    const pageCount = Math.max(1, Math.ceil(ordered.length / PAGE_SIZE))
+    const currentPage = Math.min(page, pageCount)
+    const pageGroups = useMemo(() => {
+        const start = (currentPage - 1) * PAGE_SIZE
+        const slice = ordered.slice(start, start + PAGE_SIZE)
+        const live: PortalClairvoyanceGacha[] = []
+        const upcoming: PortalClairvoyanceGacha[] = []
+        const ended: PortalClairvoyanceGacha[] = []
+        for (const gacha of slice) {
+            const state = gachaState(gacha, nowMs)
+            if (state === "live") live.push(gacha)
+            else if (state === "upcoming") upcoming.push(gacha)
+            else ended.push(gacha)
+        }
+        return { live, upcoming, ended }
+    }, [currentPage, nowMs, ordered])
+    const goToPage = (next: number) => {
+        setPage(Math.min(Math.max(1, next), pageCount))
+        panelRef.current?.scrollIntoView({ block: "start" })
+    }
+
     const renderCard = (gacha: PortalClairvoyanceGacha) => {
         const state = gachaState(gacha, nowMs)
         const relative = state === "live"
@@ -210,7 +314,7 @@ function GachaPanel({ onUnauthorized }: { onUnauthorized: () => void }) {
     }
 
     return (
-        <div className="cv-tab-panel">
+        <div className="cv-tab-panel" ref={panelRef}>
             <div className="card cv-controls">
                 <input
                     type="search"
@@ -251,31 +355,33 @@ function GachaPanel({ onUnauthorized }: { onUnauthorized: () => void }) {
                 </div>
             ) : data ? (
                 <>
-                    {grouped.live.length > 0 && (
+                    <PaginationBar page={currentPage} pageCount={pageCount} total={filtered.length} onPageChange={goToPage} />
+                    {pageGroups.live.length > 0 && (
                         <section aria-labelledby="cv-gacha-live-heading">
                             <h2 id="cv-gacha-live-heading" className="cv-group-title">
                                 进行中 <span className="section-count">{grouped.live.length}</span>
                             </h2>
-                            <div className="cv-card-list">{grouped.live.map(renderCard)}</div>
+                            <div className="cv-card-list">{pageGroups.live.map(renderCard)}</div>
                         </section>
                     )}
-                    {grouped.upcoming.length > 0 && (
+                    {pageGroups.upcoming.length > 0 && (
                         <section aria-labelledby="cv-gacha-upcoming-heading">
                             <h2 id="cv-gacha-upcoming-heading" className="cv-group-title">
                                 即将开始 <span className="section-count">{grouped.upcoming.length}</span>
                             </h2>
-                            <div className="cv-card-list">{grouped.upcoming.map(renderCard)}</div>
+                            <div className="cv-card-list">{pageGroups.upcoming.map(renderCard)}</div>
                         </section>
                     )}
-                    {grouped.ended.length > 0 && (
+                    {pageGroups.ended.length > 0 && (
                         <section aria-labelledby="cv-gacha-ended-heading">
                             <h2 id="cv-gacha-ended-heading" className="cv-group-title">
                                 已结束 <span className="section-count">{grouped.ended.length}</span>
                             </h2>
-                            <div className="cv-card-list">{grouped.ended.map(renderCard)}</div>
+                            <div className="cv-card-list">{pageGroups.ended.map(renderCard)}</div>
                         </section>
                     )}
                     {filtered.length === 0 && <div className="empty">没有匹配的卡池</div>}
+                    <PaginationBar page={currentPage} pageCount={pageCount} total={filtered.length} onPageChange={goToPage} />
                 </>
             ) : null}
         </div>
@@ -290,6 +396,8 @@ function ActivityPanel({ onUnauthorized }: { onUnauthorized: () => void }) {
     const [query, setQuery] = useState("")
     const [stateFilter, setStateFilter] = useState<ActivityStateFilter>("all")
     const [familyFilter, setFamilyFilter] = useState<string | null>(null)
+    const [page, setPage] = useState(1)
+    const panelRef = useRef<HTMLDivElement>(null)
 
     const load = useCallback(async () => {
         setLoading(true)
@@ -369,6 +477,35 @@ function ActivityPanel({ onUnauthorized }: { onUnauthorized: () => void }) {
         return { live, upcoming, ended }
     }, [filtered, nowMs])
 
+    useEffect(() => {
+        setPage(1)
+    }, [query, stateFilter, familyFilter])
+
+    const ordered = useMemo(
+        () => [...grouped.live, ...grouped.upcoming, ...grouped.ended],
+        [grouped],
+    )
+    const pageCount = Math.max(1, Math.ceil(ordered.length / PAGE_SIZE))
+    const currentPage = Math.min(page, pageCount)
+    const pageGroups = useMemo(() => {
+        const start = (currentPage - 1) * PAGE_SIZE
+        const slice = ordered.slice(start, start + PAGE_SIZE)
+        const live: PortalClairvoyanceActivityEvent[] = []
+        const upcoming: PortalClairvoyanceActivityEvent[] = []
+        const ended: PortalClairvoyanceActivityEvent[] = []
+        for (const event of slice) {
+            const state = activityState(event, nowMs)
+            if (state === "live") live.push(event)
+            else if (state === "upcoming") upcoming.push(event)
+            else ended.push(event)
+        }
+        return { live, upcoming, ended }
+    }, [currentPage, nowMs, ordered])
+    const goToPage = (next: number) => {
+        setPage(Math.min(Math.max(1, next), pageCount))
+        panelRef.current?.scrollIntoView({ block: "start" })
+    }
+
     const renderCard = (event: PortalClairvoyanceActivityEvent) => {
         const state = activityState(event, nowMs)
         const relative = state === "live" && event.activeEndTime !== null
@@ -406,7 +543,7 @@ function ActivityPanel({ onUnauthorized }: { onUnauthorized: () => void }) {
     }
 
     return (
-        <div className="cv-tab-panel">
+        <div className="cv-tab-panel" ref={panelRef}>
             <div className="card cv-controls">
                 <input
                     type="search"
@@ -466,31 +603,33 @@ function ActivityPanel({ onUnauthorized }: { onUnauthorized: () => void }) {
                 </div>
             ) : data ? (
                 <>
-                    {grouped.live.length > 0 && (
+                    <PaginationBar page={currentPage} pageCount={pageCount} total={filtered.length} onPageChange={goToPage} />
+                    {pageGroups.live.length > 0 && (
                         <section aria-labelledby="cv-activity-live-heading">
                             <h2 id="cv-activity-live-heading" className="cv-group-title">
                                 进行中 <span className="section-count">{grouped.live.length}</span>
                             </h2>
-                            <div className="cv-card-list">{grouped.live.map(renderCard)}</div>
+                            <div className="cv-card-list">{pageGroups.live.map(renderCard)}</div>
                         </section>
                     )}
-                    {grouped.upcoming.length > 0 && (
+                    {pageGroups.upcoming.length > 0 && (
                         <section aria-labelledby="cv-activity-upcoming-heading">
                             <h2 id="cv-activity-upcoming-heading" className="cv-group-title">
                                 即将开始 <span className="section-count">{grouped.upcoming.length}</span>
                             </h2>
-                            <div className="cv-card-list">{grouped.upcoming.map(renderCard)}</div>
+                            <div className="cv-card-list">{pageGroups.upcoming.map(renderCard)}</div>
                         </section>
                     )}
-                    {grouped.ended.length > 0 && (
+                    {pageGroups.ended.length > 0 && (
                         <section aria-labelledby="cv-activity-ended-heading">
                             <h2 id="cv-activity-ended-heading" className="cv-group-title">
                                 已结束 <span className="section-count">{grouped.ended.length}</span>
                             </h2>
-                            <div className="cv-card-list">{grouped.ended.map(renderCard)}</div>
+                            <div className="cv-card-list">{pageGroups.ended.map(renderCard)}</div>
                         </section>
                     )}
                     {filtered.length === 0 && <div className="empty">没有匹配的活动</div>}
+                    <PaginationBar page={currentPage} pageCount={pageCount} total={filtered.length} onPageChange={goToPage} />
                 </>
             ) : null}
         </div>

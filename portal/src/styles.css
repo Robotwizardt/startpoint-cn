@@ -1805,3 +1805,51 @@ button:disabled {
   align-items: center;
   gap: 10px;
 }
+
+.cv-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+}
+
+.cv-pagination-info {
+  font-family: PortalMono, ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+.cv-pagination-pages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.cv-pagination-pages .btn {
+  min-width: 34px;
+  padding: 0 8px;
+}
+
+.cv-pagination-pages .btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.cv-page-btn.active {
+  border-color: var(--water);
+  background: var(--info-bg);
+  color: var(--water);
+  font-weight: 700;
+}
+
+.cv-pagination-ellipsis {
+  padding: 0 2px;
+  color: var(--ink-soft);
+  font-size: 12px;
+}
